@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "BonusGlass"
 include(":app")
- 
+include(":sender")

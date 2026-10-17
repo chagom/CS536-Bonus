@@ -19,7 +19,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="Live video from INMO Air 2"
+        android:id="@+id/deviceName"
+        android:text="No glasses connected"
         android:textColor="#667085"
         android:textSize="16sp" />
 
@@ -83,11 +84,10 @@
     <ImageView
         android:id="@+id/video"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
+        android:layout_height="240dp"
         android:layout_marginTop="12dp"
-        android:layout_weight="1"
         android:background="#101828"
         android:contentDescription="Live camera video"
-        android:scaleType="fitCenter" />
+        android:scaleType="centerCrop" />
 
 </LinearLayout>

@@ -17,6 +17,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
+import android.os.Build;
+
 public class StreamServer  {
     private volatile boolean running = true;
     private final ServerSocket listener;
@@ -30,6 +32,16 @@ public class StreamServer  {
         listener.setReuseAddress(true);
         listener.bind(new InetSocketAddress(STREAM_PORT));
     }
+
+    private String getGlassName() {
+        if ("ARGF20".equalsIgnoreCase(Build.MODEL)) { return "RayNeo X3 Pro"; }
+
+        String model = Build.MODEL;
+        if (model == null || model.trim().isEmpty()) { return "Unknown glasses"; }
+
+        return model.replace("\r", "").replace("\n", "").trim();
+    }
+
     void start() {
         new Thread(() -> {
             while (running) {
@@ -90,6 +102,7 @@ public class StreamServer  {
             out.write(("HTTP/1.1 200 OK\r\nContent-Type: "
                     + (binary ? "application/x-glass-frames"
                     : "multipart/x-mixed-replace; boundary=frame")
+                    + "\r\nX-Glass-Device: " + getGlassName()
                     + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
                     .getBytes("US-ASCII"));
             DataOutputStream data = new DataOutputStream(out);

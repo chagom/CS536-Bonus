@@ -3,6 +3,7 @@ package com.goeum.bonusglass;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 
+import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -18,6 +19,8 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
+import android.graphics.Matrix;
+
 public class MainActivity extends AppCompatActivity {
     private volatile int connectionId = 0;
     private volatile HttpURLConnection connection;
@@ -26,6 +29,7 @@ public class MainActivity extends AppCompatActivity {
     private EditText endpoint;
     private TextView status;
     private ImageView video;
+    private TextView deviceName;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -35,6 +39,7 @@ public class MainActivity extends AppCompatActivity {
         endpoint = findViewById(R.id.endpoint);
         status = findViewById(R.id.status);
         video = findViewById(R.id.video);
+        deviceName = findViewById(R.id.deviceName);
 
         Button connectButton = findViewById(R.id.connectButton);
         Button disconnectButton = findViewById(R.id.disconnectButton);
@@ -96,6 +101,17 @@ public class MainActivity extends AppCompatActivity {
                 if (!"application/x-glass-frames".equals(c.getContentType()))
                     throw new IOException("Wrong endpoint");
 
+                String reportedName = c.getHeaderField("X-Glass-Device");
+
+                if (reportedName == null || reportedName.trim().isEmpty()) { reportedName = "Unknown glasses"; }
+
+                final String connectedName = reportedName;
+                final boolean rotateX3 =
+                        "RayNeo X3 Pro".equalsIgnoreCase(connectedName);
+
+                runOnUiThread(() -> {
+                    if (connectionId == session) { deviceName.setText("Live video from " + connectedName); } });
+
                 long count = 0, began = System.nanoTime();
 
                 try (DataInputStream in = new DataInputStream(new BufferedInputStream(c.getInputStream()))){
@@ -115,8 +131,33 @@ public class MainActivity extends AppCompatActivity {
                         // Size 1920 * 1080
                         if (bounds.outWidth < 1 || bounds.outWidth > 1920 || bounds.outHeight < 1 || bounds.outHeight > 1080) throw new IOException("Supported frame dimension: 1920x1080..");
 
-                        final Bitmap frame = BitmapFactory.decodeByteArray(jpeg, 0, size);
-                        if (frame == null) throw new IOException("Incomplete JPEG");
+                        Bitmap decoded = BitmapFactory.decodeByteArray(jpeg, 0, size);
+                        if (decoded == null) {
+                            throw new IOException("Incomplete JPEG");
+                        }
+
+                        final Bitmap frame;
+
+                        if (rotateX3) {
+                            Matrix matrix = new Matrix();
+                            matrix.postRotate(90);
+
+                            frame = Bitmap.createBitmap(
+                                    decoded,
+                                    0,
+                                    0,
+                                    decoded.getWidth(),
+                                    decoded.getHeight(),
+                                    matrix,
+                                    true
+                            );
+
+                            if (frame != decoded) {
+                                decoded.recycle();
+                            }
+                        } else {
+                            frame = decoded;
+                        }
 
                         final String label = String.format(java.util.Locale.US, "LIVE | %d frames | %.1f fps",
                                 count, count * 1e9 / (System.nanoTime() - began));
@@ -159,5 +200,6 @@ public class MainActivity extends AppCompatActivity {
         video.setImageDrawable(null);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
+        deviceName.setText("No glasses connected");
     }
 }

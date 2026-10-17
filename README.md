@@ -146,22 +146,138 @@ Android Studio
 
 ### Direct Wi-Fi connection
 
-If the Air 2 and OnePlus can communicate on the same Wi-Fi network, find the Air
-2 address:
+This is the wireless setup used for the Part A demonstration. Port `5555` is
+used for wireless ADB control of the Air 2. Port `8080` is used for the camera
+stream. The Air 2 is disconnected from USB after wireless ADB is enabled, while
+the OnePlus remains connected to the laptop for screen mirroring.
+
+1. Connect both devices by USB and confirm that they are available:
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb devices
+   ```
+
+2. Remove the USB streaming mappings so the stream cannot accidentally use the
+   laptop relay:
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb \
+   -s YM00DEC8P06371 forward --remove-all
+   ```
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb \
+   -s c1a1aa06 reverse --remove-all
+   ```
+
+3. Confirm that the laptop, Air 2, and OnePlus are connected to the same Wi-Fi
+   network.
+
+4. Find the Air 2 Wi-Fi address:
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb \
+   -s YM00DEC8P06371 shell ip addr show wlan0
+   ```
+
+   If the output contains `inet 192.168.16.21/21`, the Air 2 address is
+   `192.168.16.21`.
+
+5. Enable wireless ADB on the Air 2 while its USB cable is still connected:
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb \
+   -s YM00DEC8P06371 tcpip 5555
+   ```
+
+   The expected output is:
+
+   ```
+   restarting in TCP mode port: 5555
+   ```
+
+6. Connect the laptop to the Air 2 over Wi-Fi. Replace the example IP if it is
+   different:
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb connect 192.168.16.21:5555
+   ```
+
+   The expected output is:
+
+   ```
+   connected to 192.168.16.21:5555
+   ```
+
+7. Confirm that the wireless Air 2 connection appears:
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb devices
+   ```
+
+   The list should include:
+
+   ```
+   192.168.16.21:5555    device
+   c1a1aa06              device
+   ```
+
+8. Unplug only the Air 2 USB cable. Keep the OnePlus connected to the laptop.
+   Run `adb devices` again and confirm that `192.168.16.21:5555` remains.
+
+9. Test whether the OnePlus can reach the Air 2 over Wi-Fi:
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb \
+   -s c1a1aa06 shell ping -c 3 192.168.16.21
+   ```
+
+   `3 received` indicates that direct communication works. `100% packet loss`
+   or `Destination Host Unreachable` usually means that the Wi-Fi network
+   blocks communication between connected devices.
+
+10. Restart Glass Camera through wireless ADB:
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb \
+   -s 192.168.16.21:5555 shell am force-stop \
+   com.goeum.glass_sender
+   ```
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb \
+   -s 192.168.16.21:5555 shell am start \
+   -n com.goeum.glass_sender/.MainActivity
+   ```
+
+11. Open the Air 2 preview in the OnePlus browser to test the server:
+
+   ```
+   ~/Library/Android/sdk/platform-tools/adb \
+   -s c1a1aa06 shell am start \
+   -a android.intent.action.VIEW \
+   -d "http://192.168.16.21:8080/"
+   ```
+
+12. Enter the direct endpoint in Glass Viewer and tap **Connect**:
+
+   ```
+   http://192.168.16.21:8080/frames
+   ```
+
+13. Display Glass Viewer on the laptop with Android Studio Running Devices.
+
+Replace `192.168.16.21` in every command if the Air 2 receives a different IP
+address. Some home/campus networks isolate connected devices. Use the USB
+route when direct Wi-Fi is unavailable.
+
+The final wireless structure is:
 
 ```
-~/Library/Android/sdk/platform-tools/adb \
--s YM00DEC8P06371 shell ip addr show wlan0
+Laptop --ADB control :5555--> Air 2
+Air 2 --video stream :8080--> OnePlus Glass Viewer
+OnePlus --USB screen mirroring--> Laptop
 ```
-
-For example, if the Air 2 address is `192.168.16.21`, enter this in Glass Viewer:
-
-```
-http://192.168.16.21:8080/frames
-```
-
-The IP address can change. Some campus networks block communication between
-connected devices; use the USB route when direct Wi-Fi is unavailable.
 
 
 ## INMO Air 2 instructions

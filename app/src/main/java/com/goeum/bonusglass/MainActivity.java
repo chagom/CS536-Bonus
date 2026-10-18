@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory;
 
 import android.os.Build;
 import android.os.Bundle;
+import android.view.SurfaceView;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -20,6 +21,11 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 import android.graphics.Matrix;
+import android.graphics.Matrix;
+import android.graphics.RectF;
+import android.view.Surface;
+import android.view.TextureView;
+import android.view.View;
 
 public class MainActivity extends AppCompatActivity {
     private volatile int connectionId = 0;
@@ -30,6 +36,8 @@ public class MainActivity extends AppCompatActivity {
     private TextView status;
     private ImageView video;
     private TextView deviceName;
+    private TextureView videoTexture;
+    private volatile H264Decoder h264Decoder;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -39,7 +47,9 @@ public class MainActivity extends AppCompatActivity {
         endpoint = findViewById(R.id.endpoint);
         status = findViewById(R.id.status);
         video = findViewById(R.id.video);
+        videoTexture = findViewById(R.id.videoTexture);
         deviceName = findViewById(R.id.deviceName);
+
 
         Button connectButton = findViewById(R.id.connectButton);
         Button disconnectButton = findViewById(R.id.disconnectButton);
@@ -79,8 +89,18 @@ public class MainActivity extends AppCompatActivity {
         getPreferences(0).edit().putString("endpoint", address).apply();
 
         final int session = connectionId;
-        status.setText("Conecting...");
+        status.setText("Connecting...");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        if ("/h264".equals(url.getPath())) {
+            video.setVisibility(View.GONE);
+            videoTexture.setVisibility(View.VISIBLE);
+            connectH264(url, session);
+            return;
+        }
+
+        videoTexture.setVisibility(View.GONE);
+        video.setVisibility(View.VISIBLE);
 
         new Thread(() -> {
             HttpURLConnection c = null;
@@ -190,16 +210,219 @@ public class MainActivity extends AppCompatActivity {
 
     }
 
+    private void connectH264(URL url, int session) {
+        new Thread(() -> {
+            HttpURLConnection c = null;
+            H264Decoder decoder = null;
+            Surface decoderSurface = null;
+
+            try {
+                c = (HttpURLConnection) url.openConnection();
+                c.setConnectTimeout(5000);
+                c.setReadTimeout(15000);
+
+                synchronized (this) {
+                    if (connectionId != session) return;
+                    connection = c;
+                }
+
+                if (c.getResponseCode() != 200) {
+                    throw new IOException("HTTP " + c.getResponseCode());
+                }
+
+                String contentType = c.getContentType();
+                if (!"application/x-bonusglass-h264".equals(contentType)) {
+                    throw new IOException("Wrong H.264 endpoint: " + contentType);
+                }
+
+                String reportedName = c.getHeaderField("X-Glass-Device");
+                if (reportedName == null || reportedName.trim().isEmpty()) {
+                    reportedName = "Unknown glasses";
+                }
+
+                int width = readIntHeader(c, "X-Video-Width", 640);
+                int height = readIntHeader(c, "X-Video-Height", 480);
+                int rotation = readIntHeader(c, "X-Video-Rotation", 0);
+
+                long surfaceDeadline = System.currentTimeMillis() + 3000;
+
+                while (!videoTexture.isAvailable()
+                        && System.currentTimeMillis() < surfaceDeadline) {
+                    Thread.sleep(20);
+                }
+
+                if (!videoTexture.isAvailable() || videoTexture.getSurfaceTexture() == null) {
+                    throw new IOException("Video texture is not ready");
+                }
+
+                videoTexture.getSurfaceTexture().setDefaultBufferSize(width, height);
+                configureVideoTransform(width, height, rotation);
+
+                decoderSurface = new Surface(videoTexture.getSurfaceTexture());
+                decoder = new H264Decoder(width, height, 0, decoderSurface);
+
+                synchronized (this) {
+                    if (connectionId != session) {
+                        decoder.close();
+                        return;
+                    }
+
+                    h264Decoder = decoder;
+                }
+
+                final String connectedName = reportedName;
+                runOnUiThread(() -> {
+                    if (connectionId == session) {
+                        deviceName.setText("Live H.264 video from " + connectedName);
+                    }
+                });
+
+                long count = 0;
+                long began = System.nanoTime();
+
+                try (DataInputStream input = new DataInputStream(
+                        new BufferedInputStream(c.getInputStream()))) {
+
+                    while (connectionId == session) {
+                        int size = input.readInt();
+                        long presentationTimeUs = input.readLong();
+                        int flags = input.readInt();
+
+                        if (size <= 0 || size > 2 * 1024 * 1024) {
+                            throw new IOException("Invalid H.264 packet length: " + size);
+                        }
+
+                        byte[] packet = new byte[size];
+                        input.readFully(packet);
+
+                        if (decoder.queuePacket(packet, presentationTimeUs, flags)) {
+                            count++;
+                        }
+
+                        if (count == 1 || count % 10 == 0) {
+                            final long displayedCount = count;
+                            final double fps = count * 1e9 / (System.nanoTime() - began);
+
+                            runOnUiThread(() -> {
+                                if (connectionId == session) {
+                                    status.setText(String.format(
+                                            java.util.Locale.US,
+                                            "H.264 LIVE | %d frames | %.1f fps",
+                                            displayedCount,
+                                            fps
+                                    ));
+                                }
+                            });
+                        }
+                    }
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            } catch (Exception error) {
+                final String message = error.getMessage() == null
+                        ? error.getClass().getSimpleName()
+                        : error.getMessage();
+
+                runOnUiThread(() -> {
+                    if (connectionId == session) {
+                        status.setText("H.264 stopped · " + message);
+                        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    }
+                });
+            } finally {
+                if (decoder != null) {
+                    decoder.close();
+                    if (decoderSurface != null) {
+                        decoderSurface.release();
+                    }
+                }
+
+                synchronized (this) {
+                    if (h264Decoder == decoder) {
+                        h264Decoder = null;
+                    }
+                }
+
+                if (c != null) {
+                    c.disconnect();
+                }
+            }
+        }, "h264-receiver").start();
+    }
+
+    private int readIntHeader(HttpURLConnection connection, String name, int fallback) {
+        String value = connection.getHeaderField(name);
+
+        if (value == null) {
+            return fallback;
+        }
+
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
     private void disconnect() {
         connectionId++;
 
         HttpURLConnection old = connection;
         connection = null;
 
+        H264Decoder oldDecoder = h264Decoder;
+        h264Decoder = null;
+
+        if (oldDecoder != null) {
+            oldDecoder.close();
+        }
+
         if (old != null) new Thread(old::disconnect).start();
         video.setImageDrawable(null);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        videoTexture.setVisibility(View.GONE);
+        video.setVisibility(View.VISIBLE);
 
         deviceName.setText("No glasses connected");
+    }
+
+    private void configureVideoTransform(int videoWidth, int videoHeight, int rotation) {
+        videoTexture.post(() -> {
+            int viewWidth = videoTexture.getWidth();
+            int viewHeight = videoTexture.getHeight();
+
+            if (viewWidth == 0 || viewHeight == 0) return;
+
+            boolean sideways = rotation == 90 || rotation == 270;
+            float rotatedWidth = sideways ? videoHeight : videoWidth;
+            float rotatedHeight = sideways ? videoWidth : videoHeight;
+
+            // 회전된 영상이 화면을 비율 유지한 채 꽉 채우는 배율
+            float targetScale = Math.max(
+                    viewWidth / rotatedWidth,
+                    viewHeight / rotatedHeight
+            );
+
+            // TextureView가 기본 적용한 비균일 확대를 상쇄
+            float correctionX = targetScale * videoWidth / viewWidth;
+            float correctionY = targetScale * videoHeight / viewHeight;
+
+            float centerX = viewWidth / 2f;
+            float centerY = viewHeight / 2f;
+
+            Matrix transform = new Matrix();
+            transform.setScale(correctionX, correctionY, centerX, centerY);
+            transform.postRotate(rotation, centerX, centerY);
+
+            videoTexture.setTransform(transform);
+
+            android.util.Log.i(
+                    "VideoTransform",
+                    "video=" + videoWidth + "x" + videoHeight
+                            + " view=" + viewWidth + "x" + viewHeight
+                            + " rotation=" + rotation
+                            + " correction=" + correctionX + "," + correctionY
+            );
+        });
     }
 }

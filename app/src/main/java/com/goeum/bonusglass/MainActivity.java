@@ -412,7 +412,7 @@ public class MainActivity extends AppCompatActivity {
                         centerY - bufferRect.centerY()
                 );
 
-                transform.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL);
+                transform.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.CENTER);
 
                 float scale = Math.max(
                         viewHeight / (float) videoHeight,

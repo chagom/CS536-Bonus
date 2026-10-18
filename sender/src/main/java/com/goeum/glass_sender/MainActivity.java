@@ -32,6 +32,8 @@ import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaCodec;
 
+import android.view.Surface;
+
 public class MainActivity extends AppCompatActivity implements SurfaceHolder.Callback {
     private boolean resumed;
     private TextView status;
@@ -58,6 +60,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private int previewFrameInterval;
     private int videoRotation;
 
+    private Camera2H264Pipeline x3Pipeline;
+
     private void configureDevice() {
         if (isX3Pro()) {
             streamWidth = 640;
@@ -65,8 +69,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             streamFps = 30;
             streamBitrate = 3_000_000;
 
-            previewJpegQuality = 70;
-            previewFrameInterval = 6;
+            previewJpegQuality = 85;
+            previewFrameInterval = 2;
 //            previewFrameInterval = Integer.MAX_VALUE;
             videoRotation = 90;
         } else {
@@ -224,11 +228,107 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
         return output.toByteArray();
     }
+
+    private void startX3Camera2() {
+        if (x3Pipeline != null) {
+            return;
+        }
+
+        try {
+            h264server = new H264StreamServer(
+                    getGlassName(),
+                    streamWidth,
+                    streamHeight,
+                    videoRotation
+            );
+            h264server.start();
+
+            frameCount = 0;
+
+//            preview.getHolder().setFixedSize(streamWidth, streamHeight);
+//            Surface cameraPreviewSurface = preview.getHolder().getSurface();
+
+            x3Pipeline = new Camera2H264Pipeline(
+                    this,
+                    streamWidth,
+                    streamHeight,
+                    streamFps,
+                    streamBitrate,
+                    previewFrameInterval,
+                    previewJpegQuality,
+                    (packet, presentationTimeUs, flags) -> {
+                        H264StreamServer activeServer = h264server;
+
+                        if (activeServer != null) {
+                            activeServer.publish(packet, presentationTimeUs, flags);
+                        }
+
+                        if ((flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            frameCount++;
+
+                            if (frameCount == 1 || frameCount % 30 == 0) {
+                                runOnUiThread(() -> report(
+                                        "CAMERA2 H.264 LIVE | " + streamWidth + "x" + streamHeight
+                                                + " | frame " + frameCount
+                                                + "\nH.264 port " + H264StreamServer.PORT + " | /h264"
+                                ));
+                            }
+                        }
+                    },
+                    jpeg -> {
+                        Bitmap source = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+
+                        if (source == null) {
+                            return;
+                        }
+
+                        Matrix matrix = new Matrix();
+                        matrix.postRotate(videoRotation);
+
+                        Bitmap display = Bitmap.createBitmap(
+                                source, 0, 0, source.getWidth(), source.getHeight(), matrix, true
+                        );
+
+                        if (display != source) {
+                            source.recycle();
+                        }
+
+                        runOnUiThread(() -> {
+                            if (leftEye != null && rightEye != null) {
+                                leftEye.setImageBitmap(display);
+                                rightEye.setImageBitmap(display);
+                            } else {
+                                display.recycle();
+                            }
+                        });
+                    }
+            );
+
+            x3Pipeline.start();
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            report("Opening Camera2 direct encoder");
+        } catch (Exception error) {
+            stopCamera();
+            report("Camera2 start failed: " + error);
+        }
+    }
+
     private void startCamera() {
-        if (!resumed || camera != null || !preview.getHolder().getSurface().isValid()) return;
+        if (!resumed || !preview.getHolder().getSurface().isValid()) {
+            return;
+        }
 
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[] {Manifest.permission.CAMERA}, 1);
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
+            return;
+        }
+
+        if (isX3Pro()) {
+            startX3Camera2();
+            return;
+        }
+
+        if (camera != null) {
             return;
         }
 
@@ -428,6 +528,11 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     }
 
     private void stopCamera() {
+        if (x3Pipeline != null) {
+            x3Pipeline.close();
+            x3Pipeline = null;
+        }
+
         if (camera != null) {
             try {
                 camera.setPreviewCallback(null);

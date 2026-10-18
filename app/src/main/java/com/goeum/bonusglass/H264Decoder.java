@@ -68,14 +68,15 @@ public final class H264Decoder implements Closeable {
         }
 
         try {
-            int inputIndex = decoder.dequeueInputBuffer(10_000);
+            drainOutput();
+
+            int inputIndex = decoder.dequeueInputBuffer(0);
 
             if (inputIndex < 0) {
                 if ((flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
                     Log.e(TAG, "No input buffer for codec config");
                 }
 
-                drainOutput();
                 return false;
             }
 

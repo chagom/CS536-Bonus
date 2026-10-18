@@ -43,7 +43,17 @@ public final class H264StreamServer implements Closeable {
         }
     }
 
-    public H264StreamServer() throws IOException {
+    private final String glassName;
+    private final int videoWidth;
+    private final int videoHeight;
+    private final int videoRotation;
+
+    public H264StreamServer(String glassName, int videoWidth, int videoHeight, int videoRotation) throws IOException {
+        this.glassName = glassName;
+        this.videoWidth = videoWidth;
+        this.videoHeight = videoHeight;
+        this.videoRotation = videoRotation;
+
         listener = new ServerSocket();
         listener.setReuseAddress(true);
         listener.bind(new InetSocketAddress(PORT));
@@ -137,10 +147,10 @@ public final class H264StreamServer implements Closeable {
             output.writeBytes(
                     "HTTP/1.1 200 OK\r\n"
                             + "Content-Type: application/x-bonusglass-h264\r\n"
-                            + "X-Glass-Device: RayNeo X3 Pro\r\n"
-                            + "X-Video-Width: 640\r\n"
-                            + "X-Video-Height: 480\r\n"
-                            + "X-Video-Rotation: 90\r\n"
+                            + "X-Glass-Device: " + glassName + "\r\n"
+                            + "X-Video-Width: " + videoWidth + "\r\n"
+                            + "X-Video-Height: " + videoHeight + "\r\n"
+                            + "X-Video-Rotation: " + videoRotation + "\r\n"
                             + "Cache-Control: no-store\r\n"
                             + "Connection: close\r\n\r\n"
             );

@@ -32,6 +32,9 @@ public class H264Encoder implements Closeable {
 
     private boolean closed;
 
+    private long outputFrameCount;
+    private long outputWindowStarted = System.nanoTime();
+
     public H264Encoder(
             int width, int height, int frameRate, int bitRate, Listener listener
     ) throws IOException {
@@ -182,11 +185,22 @@ public class H264Encoder implements Closeable {
                 outputBuffer.get(packet);
 
                 if (listener != null) {
-                    listener.onH264Packet(
-                            packet,
-                            bufferInfo.presentationTimeUs,
-                            bufferInfo.flags
-                    );
+                    listener.onH264Packet(packet, bufferInfo.presentationTimeUs, bufferInfo.flags);
+                    if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        outputFrameCount++;
+
+                        if (outputFrameCount % 30 == 0) {
+                            long now = System.nanoTime();
+                            double fps = 30 * 1_000_000_000.0 / (now - outputWindowStarted);
+                            outputWindowStarted = now;
+
+                            Log.i(TAG, String.format(
+                                    java.util.Locale.US,
+                                    "Encoded output FPS: %.1f",
+                                    fps
+                            ));
+                        }
+                    }
                 }
             }
 

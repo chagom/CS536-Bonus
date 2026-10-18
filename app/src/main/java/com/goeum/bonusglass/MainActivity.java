@@ -278,7 +278,8 @@ public class MainActivity extends AppCompatActivity {
                 });
 
                 long count = 0;
-                long began = System.nanoTime();
+                long fpsWindowFrames = 0;
+                long fpsWindowStarted = System.nanoTime();
 
                 try (DataInputStream input = new DataInputStream(
                         new BufferedInputStream(c.getInputStream()))) {
@@ -297,11 +298,16 @@ public class MainActivity extends AppCompatActivity {
 
                         if (decoder.queuePacket(packet, presentationTimeUs, flags)) {
                             count++;
+                            fpsWindowFrames++;
                         }
 
-                        if (count == 1 || count % 10 == 0) {
+                        if (fpsWindowFrames >= 30) {
+                            long now = System.nanoTime();
                             final long displayedCount = count;
-                            final double fps = count * 1e9 / (System.nanoTime() - began);
+                            final double fps = fpsWindowFrames * 1_000_000_000.0 / (now - fpsWindowStarted);
+
+                            fpsWindowFrames = 0;
+                            fpsWindowStarted = now;
 
                             runOnUiThread(() -> {
                                 if (connectionId == session) {
@@ -393,36 +399,42 @@ public class MainActivity extends AppCompatActivity {
 
             if (viewWidth == 0 || viewHeight == 0) return;
 
-            boolean sideways = rotation == 90 || rotation == 270;
-            float rotatedWidth = sideways ? videoHeight : videoWidth;
-            float rotatedHeight = sideways ? videoWidth : videoHeight;
-
-            // 회전된 영상이 화면을 비율 유지한 채 꽉 채우는 배율
-            float targetScale = Math.max(
-                    viewWidth / rotatedWidth,
-                    viewHeight / rotatedHeight
-            );
-
-            // TextureView가 기본 적용한 비균일 확대를 상쇄
-            float correctionX = targetScale * videoWidth / viewWidth;
-            float correctionY = targetScale * videoHeight / viewHeight;
-
             float centerX = viewWidth / 2f;
             float centerY = viewHeight / 2f;
 
+            RectF viewRect = new RectF(0, 0, viewWidth, viewHeight);
             Matrix transform = new Matrix();
-            transform.setScale(correctionX, correctionY, centerX, centerY);
-            transform.postRotate(rotation, centerX, centerY);
+
+            if (rotation == 90 || rotation == 270) {
+                RectF bufferRect = new RectF(0, 0, videoHeight, videoWidth);
+                bufferRect.offset(
+                        centerX - bufferRect.centerX(),
+                        centerY - bufferRect.centerY()
+                );
+
+                transform.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL);
+
+                float scale = Math.max(
+                        viewHeight / (float) videoHeight,
+                        viewWidth / (float) videoWidth
+                );
+
+                transform.postScale(scale, scale, centerX, centerY);
+                transform.postRotate(rotation, centerX, centerY);
+            } else {
+                float scale = Math.max(
+                        viewWidth / (float) videoWidth,
+                        viewHeight / (float) videoHeight
+                );
+
+                transform.postScale(scale, scale, centerX, centerY);
+
+                if (rotation == 180) {
+                    transform.postRotate(180, centerX, centerY);
+                }
+            }
 
             videoTexture.setTransform(transform);
-
-            android.util.Log.i(
-                    "VideoTransform",
-                    "video=" + videoWidth + "x" + videoHeight
-                            + " view=" + viewWidth + "x" + viewHeight
-                            + " rotation=" + rotation
-                            + " correction=" + correctionX + "," + correctionY
-            );
         });
     }
 }

@@ -49,11 +49,43 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private ImageView leftEye;
     private ImageView rightEye;
 
+    private int streamWidth;
+    private int streamHeight;
+    private int streamFps;
+    private int streamBitrate;
+
+    private int previewJpegQuality;
+    private int previewFrameInterval;
+    private int videoRotation;
+
+    private void configureDevice() {
+        if (isX3Pro()) {
+            streamWidth = 640;
+            streamHeight = 480;
+            streamFps = 30;
+            streamBitrate = 3_000_000;
+
+            previewJpegQuality = 70;
+            previewFrameInterval = 6;
+//            previewFrameInterval = Integer.MAX_VALUE;
+            videoRotation = 90;
+        } else {
+            streamWidth = 640;
+            streamHeight = 480;
+            streamFps = 15;
+            streamBitrate = 2_000_000;
+
+            previewJpegQuality = 70;
+            previewFrameInterval = 1;
+            videoRotation = 0;
+        }
+    }
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 //        logAvcEncoders();
+        configureDevice();
 
         status = findViewById(R.id.status);
         preview = findViewById(R.id.preview);
@@ -203,42 +235,61 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         try {
             camera = Camera.open(0);
             Camera.Parameters p = camera.getParameters();
-            boolean supported = false;
-            for (Camera.Size size : p.getSupportedPreviewSizes()) {
-                Log.i("CameraSizes", size.width + "x" + size.height);
-
-                if (size.width == 640 && size.height == 480)
-                    supported = true;
+            for (int[] range : p.getSupportedPreviewFpsRange()) {
+                Log.i("GlassSender", "Camera FPS range: " + range[0] + "-" + range[1]);
             }
 
-            if (!supported) throw new IOException("Camera 0 does not expose 640x480 preview");
+            boolean supported = false;
 
-            p.setPreviewSize(640, 480);
+            for (Camera.Size size : p.getSupportedPreviewSizes()) {
+                if (size.width == streamWidth && size.height == streamHeight) {
+                    supported = true;
+                    break;
+                }
+            }
+
+            if (!supported) {
+                throw new IOException(
+                        "Camera 0 does not expose "
+                                + streamWidth + "x" + streamHeight
+                                + " preview"
+                );
+            }
+
+            p.setPreviewSize(streamWidth, streamHeight);
             p.setPreviewFormat(ImageFormat.NV21);
 
+            java.util.List<String> antibandingModes = p.getSupportedAntibanding();
+
+            if (antibandingModes != null
+                    && antibandingModes.contains(Camera.Parameters.ANTIBANDING_60HZ)) {
+                p.setAntibanding(Camera.Parameters.ANTIBANDING_60HZ);
+            } else if (antibandingModes != null
+                    && antibandingModes.contains(Camera.Parameters.ANTIBANDING_AUTO)) {
+                p.setAntibanding(Camera.Parameters.ANTIBANDING_AUTO);
+            }
+
             camera.setParameters(p);
-            if (isX3Pro()) {
-                camera.setDisplayOrientation(90);
+            if (videoRotation != 0) {
+                try {
+                    camera.setDisplayOrientation(videoRotation);
+                } catch (RuntimeException error) {
+                    Log.w("GlassSender", "Display orientation unsupported", error);
+                }
             }
             camera.setPreviewDisplay(preview.getHolder());
 
             if (isX3Pro()) {
-                h264server = new H264StreamServer();
+                h264server = new H264StreamServer(getGlassName(), streamWidth, streamHeight, videoRotation);
                 h264server.start();
 
-                h264encoder = new H264Encoder(640, 480, 30, 3_000_000,
+                h264encoder = new H264Encoder(streamWidth, streamHeight, streamFps, streamBitrate,
                         (packet, presentationTimeUs, flags) -> {
                             H264StreamServer activeServer = h264server;
-
                             if (activeServer != null) {
-                                activeServer.publish(
-                                        packet,
-                                        presentationTimeUs,
-                                        flags
-                                );
+                                activeServer.publish(packet, presentationTimeUs, flags);
                             }
-                        }
-                );
+                        });
             } else {
                 server = new StreamServer();
                 server.start();
@@ -250,8 +301,12 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             camera.setPreviewCallback((data, source) -> {
                 long now = SystemClock.elapsedRealtime();
 
-                if (now - lastFrame < 33) {
-                    return;
+                if (!isX3Pro()) {
+                    long minimumFrameIntervalMs = Math.max(1L, 1000L / streamFps);
+
+                    if (now - lastFrame < minimumFrameIntervalMs) {
+                        return;
+                    }
                 }
 
                 lastFrame = now;
@@ -271,15 +326,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                             ByteArrayOutputStream previewOutput =
                                     new ByteArrayOutputStream();
 
-                            boolean compressed = new YuvImage(
-                                    data,
-                                    ImageFormat.NV21,
-                                    640,
-                                    480,
-                                    null
-                            ).compressToJpeg(
-                                    new Rect(0, 0, 640, 480),
-                                    70, previewOutput);
+                            boolean compressed = new YuvImage(data, ImageFormat.NV21, streamWidth, streamHeight, null)
+                                    .compressToJpeg(new Rect(0, 0, streamWidth, streamHeight), previewJpegQuality, previewOutput);
 
                             if (!compressed) {
                                 throw new IOException(
@@ -287,9 +335,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                                 );
                             }
 
-                            byte[] previewJpeg =
-                                    previewOutput.toByteArray();
-
+                            byte[] previewJpeg = previewOutput.toByteArray();
                             Bitmap sourceBitmap = BitmapFactory.decodeByteArray(
                                             previewJpeg, 0, previewJpeg.length);
 
@@ -355,12 +401,11 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
                     if (frameCount == 1 || frameCount % 30 == 0) {
                         if (isX3Pro()) {
-                            report("H.264 CAMERA LIVE | 640x480 | frame " + frameCount + "\nH.264 port "
-                                    + H264StreamServer.PORT  + " | /h264"
-                            );
+                            report("H.264 CAMERA LIVE | " + streamWidth + "x" + streamHeight + " | frame " + frameCount
+                                    + "\nH.264 port " + H264StreamServer.PORT + " | /h264");
                         } else {
-                            report("JPEG CAMERA LIVE | 640x480 | frame " + frameCount + "\nHTTP port "
-                                    + StreamServer.STREAM_PORT + " | /frames");
+                            report("JPEG CAMERA LIVE | " + streamWidth + "x" + streamHeight + " | frame " + frameCount
+                                    + "\nHTTP port " + StreamServer.STREAM_PORT + " | /frames");
                         }
                     }
 

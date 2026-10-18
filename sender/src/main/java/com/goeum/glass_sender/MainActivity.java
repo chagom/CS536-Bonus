@@ -40,6 +40,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private SurfaceView preview;
     private StreamServer server;
     private long lastFrame, frameCount;
+    private H264Encoder h264encoder;
+    private H264StreamServer h264server;
 
     private static final String X3_model = "ARGF20";
     private static final String INMO_model = "INMO_AIR_2";
@@ -51,7 +53,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-        logAvcEncoders();
+//        logAvcEncoders();
 
         status = findViewById(R.id.status);
         preview = findViewById(R.id.preview);
@@ -96,11 +98,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                         .append(Integer.toHexString(colorFormat));
             }
 
-            Log.e(
-                    "CodecProbe",
-                    "encoder=" + info.getName()
-                            + " hardware=" + info.isHardwareAccelerated()
-                            + " formats=[" + formats + "]"
+            Log.e("CodecProbe", "encoder=" + info.getName()
+                    + " hardware=" + info.isHardwareAccelerated() + " formats=[" + formats + "]"
             );
 
         } catch (Throwable error) {
@@ -205,9 +204,12 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             camera = Camera.open(0);
             Camera.Parameters p = camera.getParameters();
             boolean supported = false;
-            for (Camera.Size size : p.getSupportedPreviewSizes())
+            for (Camera.Size size : p.getSupportedPreviewSizes()) {
+                Log.i("CameraSizes", size.width + "x" + size.height);
+
                 if (size.width == 640 && size.height == 480)
                     supported = true;
+            }
 
             if (!supported) throw new IOException("Camera 0 does not expose 640x480 preview");
 
@@ -220,58 +222,129 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             }
             camera.setPreviewDisplay(preview.getHolder());
 
-            server = new StreamServer();
-            server.start();
+            if (isX3Pro()) {
+                h264server = new H264StreamServer();
+                h264server.start();
+
+                h264encoder = new H264Encoder(640, 480, 30, 3_000_000,
+                        (packet, presentationTimeUs, flags) -> {
+                            H264StreamServer activeServer = h264server;
+
+                            if (activeServer != null) {
+                                activeServer.publish(
+                                        packet,
+                                        presentationTimeUs,
+                                        flags
+                                );
+                            }
+                        }
+                );
+            } else {
+                server = new StreamServer();
+                server.start();
+            }
+
             frameCount = 0;
             lastFrame = 0;
-            camera.setPreviewCallback((data, source) -> {
 
+            camera.setPreviewCallback((data, source) -> {
                 long now = SystemClock.elapsedRealtime();
-                if (now - lastFrame < 66)
+
+                if (now - lastFrame < 33) {
                     return;
+                }
+
                 lastFrame = now;
 
                 try {
-                    long processingStarted = SystemClock.elapsedRealtime();
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    if (!new YuvImage(data, ImageFormat.NV21, 640, 480, null)
-                            .compressToJpeg(new Rect(0, 0, 640, 480), 70, out))
-                        throw new IOException("JPEG encoding failed");
+                    long processingStarted =
+                            SystemClock.elapsedRealtime();
 
-                    byte[] jpeg = out.toByteArray();
+                    if (isX3Pro()) {
+                        H264Encoder activeEncoder = h264encoder;
 
-                    if (isX3Pro() && frameCount % 3 == 0) {
-                        Bitmap sourceBitmap =
-                                BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
-
-                        if (sourceBitmap == null) {
-                            throw new IOException("JPEG decode failed");
+                        if (activeEncoder != null) {
+                            activeEncoder.encodeNv21(data, System.nanoTime() / 1000L);
                         }
 
-                        Matrix matrix = new Matrix();
-                        matrix.postRotate(90);
+                        if (frameCount % 6 == 0) {
+                            ByteArrayOutputStream previewOutput =
+                                    new ByteArrayOutputStream();
 
-                        Bitmap frame = Bitmap.createBitmap(
-                                sourceBitmap,
-                                0,
-                                0,
-                                sourceBitmap.getWidth(),
-                                sourceBitmap.getHeight(),
-                                matrix,
-                                true
+                            boolean compressed = new YuvImage(
+                                    data,
+                                    ImageFormat.NV21,
+                                    640,
+                                    480,
+                                    null
+                            ).compressToJpeg(
+                                    new Rect(0, 0, 640, 480),
+                                    70, previewOutput);
+
+                            if (!compressed) {
+                                throw new IOException(
+                                        "Preview JPEG encoding failed"
+                                );
+                            }
+
+                            byte[] previewJpeg =
+                                    previewOutput.toByteArray();
+
+                            Bitmap sourceBitmap = BitmapFactory.decodeByteArray(
+                                            previewJpeg, 0, previewJpeg.length);
+
+                            if (sourceBitmap == null) {
+                                throw new IOException(
+                                        "Preview JPEG decode failed"
+                                );
+                            }
+
+                            Matrix matrix = new Matrix();
+                            matrix.postRotate(90);
+
+                            Bitmap displayFrame = Bitmap.createBitmap(
+                                    sourceBitmap,
+                                    0,
+                                    0,
+                                    sourceBitmap.getWidth(),
+                                    sourceBitmap.getHeight(),
+                                    matrix,
+                                    true
+                            );
+
+                            if (displayFrame != sourceBitmap) {
+                                sourceBitmap.recycle();
+                            }
+
+                            if (leftEye != null && rightEye != null) {
+                                leftEye.setImageBitmap(displayFrame);
+                                rightEye.setImageBitmap(displayFrame);
+                            }
+                        }
+
+                    } else {
+                        ByteArrayOutputStream output =
+                                new ByteArrayOutputStream();
+
+                        boolean compressed = new YuvImage(data, ImageFormat.NV21,
+                                640, 480, null
+                        ).compressToJpeg(
+                                new Rect(0, 0, 640, 480), 70, output
                         );
 
-                        if (frame != sourceBitmap) {
-                            sourceBitmap.recycle();
+                        if (!compressed) {
+                            throw new IOException(
+                                    "JPEG encoding failed"
+                            );
                         }
 
-                        if (leftEye != null && rightEye != null) {
-                            leftEye.setImageBitmap(frame);
-                            rightEye.setImageBitmap(frame);
+                        byte[] jpeg = output.toByteArray();
+
+                        StreamServer activeServer = server;
+                        if (activeServer != null) {
+                            activeServer.publish(jpeg);
                         }
                     }
-
-                    if (server != null) { server.publish(jpeg); }
 
                     frameCount++;
 
@@ -280,15 +353,22 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                                 + (SystemClock.elapsedRealtime() - processingStarted) + " ms");
                     }
 
-                    if (frameCount == 1 || frameCount % 30 == 0)
-                        report("CAMERA LIVE | 640x480 | frame " + frameCount
-                                + "\nHTTP port " + StreamServer.STREAM_PORT + " | /frames or /stream.mjpg");
+                    if (frameCount == 1 || frameCount % 30 == 0) {
+                        if (isX3Pro()) {
+                            report("H.264 CAMERA LIVE | 640x480 | frame " + frameCount + "\nH.264 port "
+                                    + H264StreamServer.PORT  + " | /h264"
+                            );
+                        } else {
+                            report("JPEG CAMERA LIVE | 640x480 | frame " + frameCount + "\nHTTP port "
+                                    + StreamServer.STREAM_PORT + " | /frames");
+                        }
+                    }
 
-                } catch (Exception e) {
-                    stopCamera();
-                    report("Frame error: " + e);
+                } catch (Exception error) {
+                    Log.e("GlassSender", "Frame processing failed", error);
                 }
             });
+
             camera.setErrorCallback((error, source) -> {
                 stopCamera();
                 report("Camera error " + error);
@@ -312,6 +392,17 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             camera.release();
             camera = null;
         }
+
+        if (h264encoder != null) {
+            h264encoder.close();
+            h264encoder = null;
+        }
+
+        if (h264server != null) {
+            h264server.close();
+            h264server = null;
+        }
+
         if (server != null) {
             server.close();
             server = null;

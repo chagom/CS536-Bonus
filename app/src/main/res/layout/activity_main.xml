@@ -5,7 +5,10 @@
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:background="#F4F7FC"
-    android:padding="20dp">
+    android:paddingStart="20dp"
+    android:paddingTop="52dp"
+    android:paddingEnd="20dp"
+    android:paddingBottom="20dp">
 
     <TextView
         android:layout_width="match_parent"
@@ -81,13 +84,26 @@
         android:textSize="15sp"
         android:textStyle="bold" />
 
-    <ImageView
-        android:id="@+id/video"
+    <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="240dp"
         android:layout_marginTop="12dp"
-        android:background="#101828"
-        android:contentDescription="Live camera video"
-        android:scaleType="centerCrop" />
+        android:background="#101828">
+
+        <ImageView
+            android:id="@+id/video"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#101828"
+            android:contentDescription="JPEG live camera video"
+            android:scaleType="centerCrop" />
+
+        <TextureView
+            android:id="@+id/videoTexture"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
+    </FrameLayout>
 
 </LinearLayout>

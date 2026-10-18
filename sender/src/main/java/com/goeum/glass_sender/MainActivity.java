@@ -62,6 +62,16 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private Camera2H264Pipeline x3Pipeline;
 
+    private enum X3PipelineMode {
+        CAMERA1_JPEG,
+        CAMERA1_H264,
+        CAMERA2_H264
+    }
+
+    private static final X3PipelineMode X3_MODE =
+            X3PipelineMode.CAMERA2_H264;
+//            X3PipelineMode.CAMERA1_H264;
+//            X3PipelineMode.CAMERA1_JPEG;
     private void configureDevice() {
         if (isX3Pro()) {
             streamWidth = 640;
@@ -199,6 +209,10 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         return "ARGF20".equalsIgnoreCase(Build.MODEL);
     }
 
+    private boolean isInmoAir2() {
+        return INMO_model.equalsIgnoreCase(Build.MODEL);
+    }
+
     private String getGlassName() {
         if (X3_model.equalsIgnoreCase(Build.MODEL)) {
             return "RayNeo X3 Pro";
@@ -323,7 +337,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             return;
         }
 
-        if (isX3Pro()) {
+        if (isX3Pro() && X3_MODE == X3PipelineMode.CAMERA2_H264) {
             startX3Camera2();
             return;
         }
@@ -379,17 +393,30 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             }
             camera.setPreviewDisplay(preview.getHolder());
 
-            if (isX3Pro()) {
-                h264server = new H264StreamServer(getGlassName(), streamWidth, streamHeight, videoRotation);
+            final boolean useCamera1H264 =
+                    isX3Pro() && X3_MODE == X3PipelineMode.CAMERA1_H264;
+
+            if (useCamera1H264) {
+                h264server = new H264StreamServer(
+                        getGlassName(),
+                        streamWidth,
+                        streamHeight,
+                        videoRotation
+                );
                 h264server.start();
 
-                h264encoder = new H264Encoder(streamWidth, streamHeight, streamFps, streamBitrate,
+                h264encoder = new H264Encoder(
+                        streamWidth,
+                        streamHeight,
+                        streamFps,
+                        streamBitrate,
                         (packet, presentationTimeUs, flags) -> {
                             H264StreamServer activeServer = h264server;
                             if (activeServer != null) {
                                 activeServer.publish(packet, presentationTimeUs, flags);
                             }
-                        });
+                        }
+                );
             } else {
                 server = new StreamServer();
                 server.start();
@@ -415,14 +442,14 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                     long processingStarted =
                             SystemClock.elapsedRealtime();
 
-                    if (isX3Pro()) {
+                    if (useCamera1H264) {
                         H264Encoder activeEncoder = h264encoder;
 
                         if (activeEncoder != null) {
                             activeEncoder.encodeNv21(data, System.nanoTime() / 1000L);
                         }
 
-                        if (frameCount % 6 == 0) {
+                        if (frameCount % previewFrameInterval == 0) {
                             ByteArrayOutputStream previewOutput =
                                     new ByteArrayOutputStream();
 
@@ -446,17 +473,10 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                             }
 
                             Matrix matrix = new Matrix();
-                            matrix.postRotate(90);
+                            matrix.postRotate(videoRotation);
 
-                            Bitmap displayFrame = Bitmap.createBitmap(
-                                    sourceBitmap,
-                                    0,
-                                    0,
-                                    sourceBitmap.getWidth(),
-                                    sourceBitmap.getHeight(),
-                                    matrix,
-                                    true
-                            );
+                            Bitmap displayFrame = Bitmap.createBitmap(sourceBitmap, 0, 0,
+                                    sourceBitmap.getWidth(), sourceBitmap.getHeight(), matrix, true);
 
                             if (displayFrame != sourceBitmap) {
                                 sourceBitmap.recycle();
@@ -473,15 +493,12 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                                 new ByteArrayOutputStream();
 
                         boolean compressed = new YuvImage(data, ImageFormat.NV21,
-                                640, 480, null
-                        ).compressToJpeg(
-                                new Rect(0, 0, 640, 480), 70, output
-                        );
+                                streamWidth, streamHeight, null
+                        ).compressToJpeg(new Rect(0, 0, streamWidth, streamHeight),
+                                previewJpegQuality, output);
 
                         if (!compressed) {
-                            throw new IOException(
-                                    "JPEG encoding failed"
-                            );
+                            throw new IOException("JPEG encoding failed");
                         }
 
                         byte[] jpeg = output.toByteArray();
@@ -489,6 +506,30 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                         StreamServer activeServer = server;
                         if (activeServer != null) {
                             activeServer.publish(jpeg);
+                        }
+
+                        if (isX3Pro() && frameCount % previewFrameInterval == 0) {
+                            Bitmap sourceBitmap =
+                                    BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+
+                            if (sourceBitmap == null) {
+                                throw new IOException("Preview JPEG decode failed");
+                            }
+
+                            Matrix matrix = new Matrix();
+                            matrix.postRotate(videoRotation);
+
+                            Bitmap displayFrame = Bitmap.createBitmap(sourceBitmap, 0, 0,
+                                    sourceBitmap.getWidth(), sourceBitmap.getHeight(), matrix, true);
+
+                            if (displayFrame != sourceBitmap) {
+                                sourceBitmap.recycle();
+                            }
+
+                            if (leftEye != null && rightEye != null) {
+                                leftEye.setImageBitmap(displayFrame);
+                                rightEye.setImageBitmap(displayFrame);
+                            }
                         }
                     }
 
@@ -500,7 +541,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                     }
 
                     if (frameCount == 1 || frameCount % 30 == 0) {
-                        if (isX3Pro()) {
+                        if (useCamera1H264) {
                             report("H.264 CAMERA LIVE | " + streamWidth + "x" + streamHeight + " | frame " + frameCount
                                     + "\nH.264 port " + H264StreamServer.PORT + " | /h264");
                         } else {

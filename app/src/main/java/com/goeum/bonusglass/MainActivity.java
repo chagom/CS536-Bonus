@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory;
 
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.SurfaceView;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -21,8 +22,6 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 import android.graphics.Matrix;
-import android.graphics.Matrix;
-import android.graphics.RectF;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
@@ -396,45 +395,26 @@ public class MainActivity extends AppCompatActivity {
         videoTexture.post(() -> {
             int viewWidth = videoTexture.getWidth();
             int viewHeight = videoTexture.getHeight();
-
             if (viewWidth == 0 || viewHeight == 0) return;
 
+            boolean sideways = rotation == 90 || rotation == 270;
+            float rotatedWidth = sideways ? videoHeight : videoWidth;
+            float rotatedHeight = sideways ? videoWidth : videoHeight;
+            float targetScale = Math.max(viewWidth / rotatedWidth, viewHeight / rotatedHeight);
+            float correctionX = targetScale * videoWidth / viewWidth;
+            float correctionY = targetScale * videoHeight / viewHeight;
             float centerX = viewWidth / 2f;
             float centerY = viewHeight / 2f;
 
-            RectF viewRect = new RectF(0, 0, viewWidth, viewHeight);
             Matrix transform = new Matrix();
-
-            if (rotation == 90 || rotation == 270) {
-                RectF bufferRect = new RectF(0, 0, videoHeight, videoWidth);
-                bufferRect.offset(
-                        centerX - bufferRect.centerX(),
-                        centerY - bufferRect.centerY()
-                );
-
-                transform.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.CENTER);
-
-                float scale = Math.max(
-                        viewHeight / (float) videoHeight,
-                        viewWidth / (float) videoWidth
-                );
-
-                transform.postScale(scale, scale, centerX, centerY);
-                transform.postRotate(rotation, centerX, centerY);
-            } else {
-                float scale = Math.max(
-                        viewWidth / (float) videoWidth,
-                        viewHeight / (float) videoHeight
-                );
-
-                transform.postScale(scale, scale, centerX, centerY);
-
-                if (rotation == 180) {
-                    transform.postRotate(180, centerX, centerY);
-                }
-            }
-
+            transform.setScale(correctionX, correctionY, centerX, centerY);
+            transform.postRotate(rotation, centerX, centerY);
             videoTexture.setTransform(transform);
+
+            Log.i("VideoTransform", "video=" + videoWidth + "x" + videoHeight
+                    + " view=" + viewWidth + "x" + viewHeight
+                    + " rotation=" + rotation
+                    + " correction=" + correctionX + "," + correctionY);
         });
     }
 }

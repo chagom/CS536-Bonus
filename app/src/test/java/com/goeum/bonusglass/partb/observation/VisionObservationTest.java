@@ -42,6 +42,37 @@ public class VisionObservationTest {
         }
     }
 
+    @Test public void buttonCircuitAsSuggestedToTheUser() {
+        // Button across the channel at E8/F8 and E10/F10, resistor I10-G15, yellow wire
+        // C26-F15, LED A26-A27, supply on the J-side rails with jumpers to columns 8 and 27.
+        CircuitDefinition button = CircuitCatalog.find("led-button");
+        VisionObservation.Seen seen = new VisionObservation.Seen();
+        seen.buttonSideA = new String[]{"E8", "F8"};
+        seen.buttonSideB = new String[]{"E10", "F10"};
+        seen.resistorHoles = new String[]{"I10", "G15"};
+        seen.ledHoles = new String[]{"A27", "A26"};          // polarity not known to the camera
+        seen.positiveRailHole = "RJ2:2";
+        seen.groundRailHole = "RJ1:2";
+        seen.jumpers.add(new String[]{"C26", "F15"});
+        seen.jumpers.add(new String[]{"RJ2:5", "J8"});
+        seen.jumpers.add(new String[]{"RJ1:28", "E27"});
+        VisionObservation.Outcome outcome = VisionObservation.evaluate(button, board, seen);
+        assertEquals(4, outcome.evaluation.satisfied.size());
+        assertTrue(outcome.evaluation.complete);
+    }
+
+    @Test public void buttonAloneLeavesItsConnectionsMissing() {
+        CircuitDefinition button = CircuitCatalog.find("led-button");
+        VisionObservation.Seen seen = new VisionObservation.Seen();
+        seen.buttonSideA = new String[]{"E8", "F8"};
+        seen.buttonSideB = new String[]{"E10", "F10"};
+        seen.resistorHoles = new String[]{"I10", "G15"};
+        VisionObservation.Outcome outcome = VisionObservation.evaluate(button, board, seen);
+        // Button side B shares column 10 (F-J) with the resistor lead in I10.
+        assertTrue(has(outcome.evaluation.satisfied, "required_button_resistor"));
+        assertTrue(has(outcome.evaluation.missing, "required_power"));
+    }
+
     @Test public void supplyWithoutJumperIsStillMissing() {
         VisionObservation.Seen seen = new VisionObservation.Seen();
         seen.resistorHoles = new String[]{"I10", "G15"};

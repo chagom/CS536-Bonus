@@ -23,6 +23,9 @@ import java.util.List;
 public final class VisionObservation {
     public static final class Seen {
         public String[] resistorHoles;            // two hole names, or null
+        public String[] ledHoles;                 // two hole names, polarity unknown, or null
+        /** Push button legs: each side's two legs are joined inside the button. */
+        public String[] buttonSideA, buttonSideB;
         public String positiveRailHole;           // red supply wire, or null
         public String groundRailHole;             // black supply wire, or null
         public final List<String[]> jumpers = new ArrayList<>();   // {holeA, holeB}
@@ -40,12 +43,15 @@ public final class VisionObservation {
     private VisionObservation() {}
 
     public static Outcome evaluate(CircuitDefinition circuit, BreadboardDefinition board, Seen seen) {
+        // Unpolarized or unknown-polarity parts: try every orientation, keep the best fit.
         Outcome best = null;
-        for (boolean swapped : new boolean[]{false, true}) {
-            ObservedCircuitGraph observed = build(circuit, board, seen, swapped);
+        for (int flips = 0; flips < 8; flips++) {
+            boolean swapResistor = (flips & 1) != 0, swapLed = (flips & 2) != 0, swapButton = (flips & 4) != 0;
+            if ((swapResistor && seen.resistorHoles == null) || (swapLed && seen.ledHoles == null)
+                    || (swapButton && seen.buttonSideA == null)) continue;
+            ObservedCircuitGraph observed = build(circuit, board, seen, swapResistor, swapLed, swapButton);
             CircuitEvaluation evaluation = new CircuitEvaluator().evaluate(circuit, observed);
             if (best == null || better(evaluation, best.evaluation)) best = new Outcome(evaluation, observed);
-            if (seen.resistorHoles == null) break;
         }
         return best;
     }
@@ -56,7 +62,8 @@ public final class VisionObservation {
     }
 
     private static ObservedCircuitGraph build(CircuitDefinition circuit, BreadboardDefinition board,
-                                              Seen seen, boolean swapResistor) {
+                                              Seen seen, boolean swapResistor, boolean swapLed,
+                                              boolean swapButton) {
         ManualObservedCircuitEditor editor = new ManualObservedCircuitEditor(board);
         for (ComponentDefinition component : circuit.components) {
             List<TerminalRef> terminals = new ArrayList<>();
@@ -74,6 +81,27 @@ public final class VisionObservation {
                     if (swapResistor) Collections.reverse(holes);
                     editor.placeTerminal(terminals.get(0), holes.get(0));
                     editor.placeTerminal(terminals.get(1), holes.get(1));
+                    break;
+                case "LED":
+                    if (seen.ledHoles == null || terminals.size() != 2) {
+                        for (TerminalRef t : terminals) editor.markTerminalUnknown(t);
+                        break;
+                    }
+                    editor.placeTerminal(terminals.get(0), seen.ledHoles[swapLed ? 1 : 0]);
+                    editor.placeTerminal(terminals.get(1), seen.ledHoles[swapLed ? 0 : 1]);
+                    break;
+                case "PUSH_BUTTON":
+                    if (seen.buttonSideA == null || seen.buttonSideB == null || terminals.size() != 2) {
+                        for (TerminalRef t : terminals) editor.markTerminalUnknown(t);
+                        break;
+                    }
+                    String[] first = swapButton ? seen.buttonSideB : seen.buttonSideA;
+                    String[] second = swapButton ? seen.buttonSideA : seen.buttonSideB;
+                    editor.placeTerminal(terminals.get(0), first[0]);
+                    editor.placeTerminal(terminals.get(1), second[0]);
+                    // Legs on the same side are one conductor inside the button (not pressed).
+                    editor.addWire(component.id + "-sideA", first[0], first[1]);
+                    editor.addWire(component.id + "-sideB", second[0], second[1]);
                     break;
                 case "POWER_SOURCE":
                     for (TerminalDefinition terminal : component.terminals) {

@@ -3,6 +3,7 @@ package com.goeum.bonusglass.partb.vision;
 import android.graphics.Bitmap;
 import android.os.SystemClock;
 
+import com.goeum.bonusglass.partb.board.NeighborGrid;
 import com.goeum.bonusglass.partb.model.BoardRegion;
 import com.goeum.bonusglass.partb.model.BoardTrackingResult;
 
@@ -66,8 +67,10 @@ public final class PlanarBreadboardTracker {
     // tracking means part of it is covered (the visible holes no longer span the board), so
     // the pose is held instead; a change that persists (leaning closer) is accepted.
     private static final float MAX_SIZE_JUMP = .12f;
-    private static final int SIZE_CHANGE_CONFIRMATIONS = 4;
-    private int sizeChangeSamples;
+    // A new size is accepted once it shows up in 3 of the last 6 samples (it jitters around the
+    // threshold, so consecutive frames are too strict after e.g. a camera zoom change).
+    private static final int SIZE_CHANGE_CONFIRMATIONS = 3, SIZE_CHANGE_WINDOW = 6;
+    private final java.util.ArrayDeque<Boolean> recentSizeJumps = new java.util.ArrayDeque<>();
     private int consecutiveFailures;
     private String rejectReason = "";
     // Why the last whole-board outline could not be estimated (debugging aid).
@@ -82,6 +85,7 @@ public final class PlanarBreadboardTracker {
         stableOutline = null;
         consecutiveFailures = 0;
         heldSamples = 0;
+        recentSizeJumps.clear();
         if (previousMotionFrame != null) previousMotionFrame.release();
         previousMotionFrame = null;
     }
@@ -143,8 +147,11 @@ public final class PlanarBreadboardTracker {
         }
         boolean partlyCovered = candidate != null && candidate.confidence >= required
                 && stableCorners != null && sizeJumped(candidate);
-        if (partlyCovered && ++sizeChangeSamples < SIZE_CHANGE_CONFIRMATIONS
-                && heldSamples < MAX_HELD_SAMPLES) {
+        recentSizeJumps.addLast(partlyCovered);
+        while (recentSizeJumps.size() > SIZE_CHANGE_WINDOW) recentSizeJumps.removeFirst();
+        int jumps = 0;
+        for (boolean jump : recentSizeJumps) if (jump) jumps++;
+        if (partlyCovered && jumps < SIZE_CHANGE_CONFIRMATIONS && heldSamples < MAX_HELD_SAMPLES) {
             heldSamples++;
             translate(stableCorners, motion);
             translate(stableOutline, motion);
@@ -155,7 +162,7 @@ public final class PlanarBreadboardTracker {
                         "held (board partly covered) | " + candidate.detail, true);
             }
         }
-        if (!partlyCovered) sizeChangeSamples = 0;
+        if (partlyCovered) recentSizeJumps.clear();   // the new size is accepted from here on
         if (candidate == null || candidate.confidence < required) {
             heldSamples = 0;
             consecutiveFailures++;
@@ -324,13 +331,11 @@ public final class PlanarBreadboardTracker {
     private static Cluster largestRegularCluster(List<Point> points, int width, int height) {
         if (points.size() < MIN_HOLE_COUNT) return null;
         List<Double> nearest = new ArrayList<>(points.size());
+        double searchRadius = Math.min(width, height) * .08;
+        NeighborGrid nearGrid = gridOf(points, searchRadius / 4);
         for (int i = 0; i < points.size(); i++) {
-            double best = Double.MAX_VALUE;
-            for (int j = 0; j < points.size(); j++) {
-                if (i == j) continue;
-                best = Math.min(best, distance(points.get(i), points.get(j)));
-            }
-            if (best < Math.min(width, height) * .08) nearest.add(best);
+            double best = nearGrid.nearestDistance(i, searchRadius);
+            if (best < searchRadius) nearest.add(best);
         }
         if (nearest.size() < MIN_HOLE_COUNT) return null;
         Collections.sort(nearest);
@@ -338,6 +343,7 @@ public final class PlanarBreadboardTracker {
         if (spacing < 2.0 || spacing > Math.min(width, height) * .06) return null;
         double linkDistance = spacing * 3.35;
 
+        NeighborGrid linkGrid = gridOf(points, linkDistance);
         boolean[] visited = new boolean[points.size()];
         List<List<Point>> components = new ArrayList<>();
         List<Point> largest = null;
@@ -351,8 +357,8 @@ public final class PlanarBreadboardTracker {
                 int current = queue.removeFirst();
                 Point point = points.get(current);
                 component.add(point);
-                for (int next = 0; next < points.size(); next++) {
-                    if (!visited[next] && distance(point, points.get(next)) <= linkDistance) {
+                for (int next : linkGrid.neighbors(current, linkDistance)) {
+                    if (!visited[next]) {
                         visited[next] = true;
                         queue.addLast(next);
                     }
@@ -366,12 +372,10 @@ public final class PlanarBreadboardTracker {
         if (largest.size() < MIN_HOLE_COUNT) return null;
 
         double sum = 0, sumSquares = 0;
-        for (Point point : largest) {
-            double best = Double.MAX_VALUE;
-            for (Point other : largest) {
-                if (point == other) continue;
-                best = Math.min(best, distance(point, other));
-            }
+        NeighborGrid clusterGrid = gridOf(largest, spacing);
+        for (int i = 0; i < largest.size(); i++) {
+            double best = clusterGrid.nearestDistance(i, linkDistance);
+            if (best == Double.MAX_VALUE) best = linkDistance;
             sum += best;
             sumSquares += best * best;
         }
@@ -401,23 +405,40 @@ public final class PlanarBreadboardTracker {
     }
 
     private static double minimumDistance(List<Point> first, List<Point> second) {
+        // Bounding boxes first: most components are nowhere near each other.
+        double[] a = bounds(first), b = bounds(second);
+        double gapX = Math.max(0, Math.max(a[0] - b[2], b[0] - a[2]));
+        double gapY = Math.max(0, Math.max(a[1] - b[3], b[1] - a[3]));
+        double boxGap = Math.hypot(gapX, gapY);
         double best = Double.MAX_VALUE;
-        for (Point a : first) {
-            for (Point b : second) best = Math.min(best, distance(a, b));
+        for (Point p : first) {
+            if (p.x < b[0] - best - 1 && boxGap > 0) continue;
+            for (Point q : second) best = Math.min(best, distance(p, q));
         }
         return best;
     }
 
+    private static double[] bounds(List<Point> points) {
+        double[] box = {Double.MAX_VALUE, Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE};
+        for (Point p : points) {
+            box[0] = Math.min(box[0], p.x); box[1] = Math.min(box[1], p.y);
+            box[2] = Math.max(box[2], p.x); box[3] = Math.max(box[3], p.y);
+        }
+        return box;
+    }
+
+    private static NeighborGrid gridOf(List<Point> points, double cell) {
+        double[] xs = new double[points.size()], ys = new double[points.size()];
+        for (int i = 0; i < points.size(); i++) { xs[i] = points.get(i).x; ys[i] = points.get(i).y; }
+        return new NeighborGrid(xs, ys, cell);
+    }
+
     private static List<Point> withoutIsolatedPoints(List<Point> points, double spacing) {
         double radius = spacing * 1.6;
+        NeighborGrid grid = gridOf(points, radius);
         List<Point> kept = new ArrayList<>(points.size());
-        for (Point point : points) {
-            int neighbors = 0;
-            for (Point other : points) {
-                if (other != point && distance(point, other) <= radius
-                        && ++neighbors >= MIN_CORNER_NEIGHBORS) break;
-            }
-            if (neighbors >= MIN_CORNER_NEIGHBORS) kept.add(point);
+        for (int i = 0; i < points.size(); i++) {
+            if (grid.neighbors(i, radius).size() >= MIN_CORNER_NEIGHBORS) kept.add(points.get(i));
         }
         return kept;
     }
@@ -515,16 +536,10 @@ public final class PlanarBreadboardTracker {
         double reach = spacing * 1.45, minAlignment = Math.cos(Math.toRadians(18));
         int[] parent = new int[n];
         for (int i = 0; i < n; i++) parent[i] = i;
-        for (int i = 0; i < n; i++) {
-            Point p = points.get(i);
-            for (int j = i + 1; j < n; j++) {
-                Point q = points.get(j);
-                double dx = q.x - p.x, dy = q.y - p.y, length = Math.hypot(dx, dy);
-                if (length > reach || length < 1e-6) continue;
-                if (Math.abs(dx * rowAxis[0] + dy * rowAxis[1]) / length < minAlignment) continue;
-                parent[find(parent, i)] = find(parent, j);
-            }
-        }
+        gridOf(points, reach).forEachPairWithin(reach, (i, j, dx, dy, length) -> {
+            if (length < 1e-6 || Math.abs(dx * rowAxis[0] + dy * rowAxis[1]) / length < minAlignment) return;
+            parent[find(parent, i)] = find(parent, j);
+        });
         java.util.Map<Integer, List<Integer>> chains = new java.util.HashMap<>();
         for (int i = 0; i < n; i++) {
             chains.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(i);
@@ -648,17 +663,11 @@ public final class PlanarBreadboardTracker {
         // Diagonal neighbors are at least sqrt(2) pitches away; stay inside that.
         double reach = spacing * 1.4;
         double[] histogram = new double[180];
-        for (int i = 0; i < n; i++) {
-            Point p = points.get(i);
-            for (int j = i + 1; j < n; j++) {
-                Point q = points.get(j);
-                double dx = q.x - p.x, dy = q.y - p.y;
-                if (Math.abs(dx) > reach || Math.abs(dy) > reach || Math.hypot(dx, dy) > reach) continue;
-                double degrees = Math.toDegrees(Math.atan2(dy, dx));
-                if (degrees < 0) degrees += 180;
-                histogram[(int) degrees % 180] += 1;
-            }
-        }
+        gridOf(points, reach).forEachPairWithin(reach, (i, j, dx, dy, length) -> {
+            double degrees = Math.toDegrees(Math.atan2(dy, dx));
+            if (degrees < 0) degrees += 180;
+            histogram[(int) degrees % 180] += 1;
+        });
         double[] smoothed = new double[180];
         for (int d = 0; d < 180; d++) {
             for (int k = -2; k <= 2; k++) smoothed[d] += histogram[(d + k + 180) % 180];
@@ -720,18 +729,12 @@ public final class PlanarBreadboardTracker {
     /** Median distance between neighboring holes along a direction. */
     private static double pitchAlong(List<Point> points, double[] axis, double spacing) {
         List<Double> lengths = new ArrayList<>();
-        double reach = spacing * 1.7;
-        for (int i = 0; i < points.size(); i++) {
-            Point p = points.get(i);
-            for (int j = i + 1; j < points.size(); j++) {
-                Point q = points.get(j);
-                double dx = q.x - p.x, dy = q.y - p.y, length = Math.hypot(dx, dy);
-                if (length > reach || length < 1e-6) continue;
-                if (Math.abs(dx * axis[0] + dy * axis[1]) / length > Math.cos(Math.toRadians(12))) {
-                    lengths.add(length);
-                }
+        double reach = spacing * 1.7, minAlignment = Math.cos(Math.toRadians(12));
+        gridOf(points, reach).forEachPairWithin(reach, (i, j, dx, dy, length) -> {
+            if (length > 1e-6 && Math.abs(dx * axis[0] + dy * axis[1]) / length > minAlignment) {
+                lengths.add(length);
             }
-        }
+        });
         if (lengths.isEmpty()) return spacing;
         Collections.sort(lengths);
         return lengths.get(lengths.size() / 2);

@@ -35,7 +35,10 @@ import java.util.Locale;
 public final class ResistorLeadDetector {
     private static final int PITCH = 16;                     // canonical pixels per hole pitch
     private static final double TOP_MARGIN = 1.5;            // pitches above row J / below row A
+    // Confirmed when the same pair appears in CONFIRMATION_FRAMES of the last VOTE_WINDOW frames.
     private static final int CONFIRMATION_FRAMES = 3;
+    private static final int VOTE_WINDOW = 6;
+    private final java.util.ArrayDeque<String> recentKeys = new java.util.ArrayDeque<>();
     private static final int MISSES_BEFORE_CLEAR = 4;
     private static final double MIN_CONFIDENCE = .45;
 
@@ -48,8 +51,6 @@ public final class ResistorLeadDetector {
         return sawBody;
     }
     private int baselineColumns;
-    private String pendingKey;
-    private int pendingFrames;
     private ResistorDetectionResult confirmed;
     private int misses;
 
@@ -112,6 +113,7 @@ public final class ResistorLeadDetector {
     /** @param blockedHoles holes taken by other parts (jumper ends); never chosen as leads */
     public synchronized ResistorDetectionResult detect(Bitmap frame, BreadboardLattice lattice,
                                                        java.util.Set<String> blockedHoles) {
+
         if (lattice == null) { sawBody = false; return miss("hole grid not fitted"); }
         Mat canonical = canonical(frame, lattice);
         Mat hsv = new Mat(), mask = new Mat(), hierarchy = new Mat(), current = null;
@@ -272,31 +274,27 @@ public final class ResistorLeadDetector {
     private ResistorDetectionResult confirm(ResistorDetectionResult candidate) {
         misses = 0;
         String key = candidate.terminalA + "-" + candidate.terminalB;
+        recentKeys.addLast(key);
+        while (recentKeys.size() > VOTE_WINDOW) recentKeys.removeFirst();
         if (confirmed != null && key.equals(confirmed.terminalA + "-" + confirmed.terminalB)) {
             confirmed = candidate;
             return confirmed;
         }
-        if (!key.equals(pendingKey)) {
-            pendingKey = key;
-            pendingFrames = 1;
-        } else {
-            pendingFrames++;
-        }
-        if (pendingFrames >= CONFIRMATION_FRAMES) {
+        int votes = 0;
+        for (String k : recentKeys) if (k.equals(key)) votes++;
+        if (votes >= CONFIRMATION_FRAMES) {
             confirmed = candidate;
-            pendingKey = null;
-            pendingFrames = 0;
             return confirmed;
         }
-        // Keep showing the previous answer while a different one is being confirmed.
+        // Keep showing the previous answer while a different one gathers votes.
         return confirmed != null ? confirmed
-                : ResistorDetectionResult.none("resistor " + key + " " + pendingFrames + "/" + CONFIRMATION_FRAMES);
+                : ResistorDetectionResult.none("resistor " + key + " " + votes + "/" + CONFIRMATION_FRAMES);
     }
 
     /** A missed frame (hand in the way, blur) keeps the confirmed answer for a while. */
     private ResistorDetectionResult miss(String detail) {
-        pendingKey = null;
-        pendingFrames = 0;
+        recentKeys.addLast("");
+        while (recentKeys.size() > VOTE_WINDOW) recentKeys.removeFirst();
         if (confirmed != null && ++misses < MISSES_BEFORE_CLEAR) return confirmed;
         confirmed = null;
         misses = 0;
@@ -304,8 +302,7 @@ public final class ResistorLeadDetector {
     }
 
     private void clearConfirmation() {
-        pendingKey = null;
-        pendingFrames = 0;
+        recentKeys.clear();
         confirmed = null;
         misses = 0;
     }

@@ -259,12 +259,14 @@ public final class Camera2H264Pipeline implements Closeable {
             Rect array = activeArray;
             if (array == null) return;
             float clampedZoom = Math.max(1f, zoom);
-            int cropWidth = Math.round(array.width() / clampedZoom);
-            int cropHeight = Math.round(array.height() / clampedZoom);
+            // The ISP aligns the window to even pixels, so keep every edge even and inside the
+            // sensor; an odd window rounded up past the edge stops the camera.
+            int cropWidth = ((int) (array.width() / clampedZoom)) & ~1;
+            int cropHeight = ((int) (array.height() / clampedZoom)) & ~1;
             int left = Math.round(centerX * array.width() - cropWidth / 2f);
             int top = Math.round(centerY * array.height() - cropHeight / 2f);
-            left = Math.max(0, Math.min(array.width() - cropWidth, left));
-            top = Math.max(0, Math.min(array.height() - cropHeight, top));
+            left = Math.max(0, Math.min(array.width() - cropWidth, left)) & ~1;
+            top = Math.max(0, Math.min(array.height() - cropHeight, top)) & ~1;
             cropRegion = clampedZoom <= 1f ? null : new Rect(array.left + left, array.top + top,
                     array.left + left + cropWidth, array.top + top + cropHeight);
             Log.i(TAG, "Crop region " + (cropRegion == null ? "full sensor" : cropRegion.toShortString()));

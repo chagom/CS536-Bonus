@@ -67,6 +67,7 @@ import com.goeum.bonusglass.partb.board.BreadboardLattice;
 import com.goeum.bonusglass.partb.observation.VisionObservation;
 import com.goeum.bonusglass.partb.vision.PowerLeadDetector;
 import com.goeum.bonusglass.partb.vision.JumperWireDetector;
+import com.goeum.bonusglass.partb.vision.PartBodyDetector;
 import com.goeum.bonusglass.ui.VoiceNarrator;
 
 import org.opencv.android.OpenCVLoader;
@@ -122,6 +123,8 @@ public class MainActivity extends AppCompatActivity {
     private volatile BreadboardLattice latestLattice;
     private final PowerLeadDetector powerDetector = new PowerLeadDetector();
     private final JumperWireDetector jumperDetector = new JumperWireDetector();
+    private final PartBodyDetector partDetector = new PartBodyDetector();
+    private volatile PartBodyDetector.Result latestParts;
     private volatile List<JumperWireDetector.Jumper> latestJumpers = new ArrayList<>();
     // Parts already spoken about this session; later sightings only tick the checklist.
     private final java.util.Set<String> announcedParts = new java.util.HashSet<>();
@@ -225,6 +228,8 @@ public class MainActivity extends AppCompatActivity {
             latestPower = null;
             jumperDetector.reset();
             latestJumpers = new ArrayList<>();
+            partDetector.reset();
+            latestParts = null;
         });
         findViewById(R.id.calibrationOkButton).setOnClickListener(view -> confirmCalibrationPoint());
         findViewById(R.id.calibrationCancelButton).setOnClickListener(view -> finishCalibration(false));
@@ -275,7 +280,8 @@ public class MainActivity extends AppCompatActivity {
         voiceRepeatButton.setOnClickListener(view -> narrator.repeat());
         captureEmptyBoardButton.setOnClickListener(view -> {
             baselineCaptureRequested.set(true);
-            assistantMessage.setText("Assistant · Hold the empty board steady while I capture it.");
+            assistantMessage.setText("Assistant · Hold the empty board steady while I capture it "
+                    + "(waiting until the hole grid is recognized).");
         });
         resetWireDetectionButton.setOnClickListener(view -> {
             wireDetector.reset();
@@ -684,9 +690,15 @@ public class MainActivity extends AppCompatActivity {
                         boolean baselineCaptured = false;
                         WireDetectionResult wireResult = null;
                         ResistorDetectionResult resistorResult = null;
+                        long stageStart = SystemClock.elapsedRealtime();
+                        long[] stages = new long[6];
                         BreadboardLattice lattice = result.hasReliablePose() && result.holeCenters != null
                                 ? BreadboardLattice.fit(result.holeCenters, result.boardCorners,
                                 BOARD_COLUMNS, videoRotation, boardTurnedAround, latestLattice) : null;
+                        if (lattice == null && result.hasReliablePose()) {
+                            Log.i("BoardLattice", "fit failed: " + BreadboardLattice.lastFailure);
+                        }
+                        stages[0] = SystemClock.elapsedRealtime();
                         latestLattice = lattice;
                         boolean partsOnBoard = resistorDetector.sawBodyLastFrame()
                                 || !latestJumpers.isEmpty();
@@ -700,12 +712,22 @@ public class MainActivity extends AppCompatActivity {
                                 narrator.speak("baseline-refused-" + System.nanoTime(),
                                         "The board isn't empty yet. Remove the parts and try again.", true);
                             });
-                        } else if (result.hasReliablePose() && baselineCaptureRequested.getAndSet(false)) {
+                        } else if (result.hasReliablePose() && lattice != null
+                                && baselineCaptureRequested.getAndSet(false)) {
+                            // Only frames with a fitted hole grid can be used; until then the
+                            // request stays pending and the next good frame takes the photo.
                             baselineCaptured = wireDetector.captureBaseline(sample, result);
                             boolean resistorBaseline = resistorDetector.captureBaseline(sample, lattice)
                                     && resistorDetector.saveBaseline(getFilesDir());
-                            Log.i("ResistorDetector", "Empty-board baseline " + (resistorBaseline
-                                    ? "captured" : "not captured (hole grid not fitted)"));
+                            Log.i("ResistorDetector", "Empty-board baseline "
+                                    + (resistorBaseline ? "captured" : "could not be saved"));
+                            runOnUiThread(() -> {
+                                String message = resistorBaseline
+                                        ? "Empty board saved. You can put the parts back."
+                                        : "I couldn't save the empty board. Please try again.";
+                                assistantMessage.setText("Assistant · " + message);
+                                narrator.speak("baseline-" + System.nanoTime(), message, true);
+                            });
                         } else if (result.hasReliablePose() && wireDetector.hasBaseline()) {
                             // The older baseline wire detector named holes by detection order
                             // ("H2xx"); JumperWireDetector replaces it, so it no longer runs.
@@ -718,10 +740,12 @@ public class MainActivity extends AppCompatActivity {
                                 jumperEnds.add(j.holeB);
                             }
                             resistorResult = resistorDetector.detect(sample, lattice, jumperEnds);
+                            stages[1] = SystemClock.elapsedRealtime();
                             Log.i("ResistorDetector", resistorResult.detected
                                     ? resistorResult.terminalA + "-" + resistorResult.terminalB
                                     + " " + resistorResult.detail : resistorResult.detail);
                             PowerLeadDetector.Result power = powerDetector.detect(sample, lattice);
+                            stages[2] = SystemClock.elapsedRealtime();
                             latestPower = power;
                             Log.i("PowerDetector", power.summary() + " | " + power.detail);
                             ResistorDetectionResult knownResistor = resistorResult.detected
@@ -729,8 +753,28 @@ public class MainActivity extends AppCompatActivity {
                             List<JumperWireDetector.Jumper> jumpers = jumperDetector.detect(sample,
                                     lattice, knownResistor == null ? null : knownResistor.imageEndpoints);
                             latestJumpers = jumpers;
+                            stages[3] = SystemClock.elapsedRealtime();
                             Log.i("JumperDetector", jumpers.size() + " confirmed | "
                                     + jumperDetector.lastDetail());
+                            // LED and button legs hide under their bodies; holes already used by
+                            // the resistor or a wire cannot be theirs.
+                            java.util.Set<String> taken = new java.util.HashSet<>(jumperEnds);
+                            for (JumperWireDetector.Jumper j : jumpers) { taken.add(j.holeA); taken.add(j.holeB); }
+                            if (knownResistor != null) {
+                                taken.add(knownResistor.terminalA);
+                                taken.add(knownResistor.terminalB);
+                            }
+                            PartBodyDetector.Result parts = partDetector.detect(sample, lattice, taken);
+                            latestParts = parts;
+                            stages[4] = SystemClock.elapsedRealtime();
+                            Log.i("FrameTiming", String.format(Locale.US,
+                                    "tracker=%d grid=%d resistor=%d power=%d jumper=%d parts=%d ms",
+                                    result.processingTimeMs, stages[0] - stageStart, stages[1] - stages[0],
+                                    stages[2] - stages[1], stages[3] - stages[2], stages[4] - stages[3]));
+                            Log.i("PartDetector", "LED " + (parts.led == null ? "-" : parts.led.holeA + "-"
+                                    + parts.led.holeB) + ", button " + (parts.button == null ? "-"
+                                    : String.join("/", parts.button.sideA) + " | "
+                                    + String.join("/", parts.button.sideB)) + " | " + parts.detail);
                         }
                         handleScanTriggers(sample, result, wireResult);
                         updateGlassesOverlay(result);
@@ -855,6 +899,13 @@ public class MainActivity extends AppCompatActivity {
         if (power != null && power.ground != null) seen.groundRailHole = power.ground.railHole;
         List<JumperWireDetector.Jumper> jumpers = latestJumpers;
         for (JumperWireDetector.Jumper j : jumpers) seen.jumpers.add(new String[]{j.holeA, j.holeB});
+        PartBodyDetector.Result parts = latestParts;
+        if (parts != null && parts.led != null) seen.ledHoles = new String[]{parts.led.holeA, parts.led.holeB};
+        if (parts != null && parts.button != null) {
+            seen.buttonSideA = parts.button.sideA;
+            seen.buttonSideB = parts.button.sideB;
+        }
+        boardTrackingOverlay.setParts(parts);
         boardTrackingOverlay.setPowerLeads(power);
         boardTrackingOverlay.setJumpers(jumpers);
         VisionObservation.Outcome outcome;
@@ -874,7 +925,12 @@ public class MainActivity extends AppCompatActivity {
         text.append(check(seen.resistorHoles != null)).append("Resistor")
                 .append(seen.resistorHoles == null ? "" : " · " + seen.resistorHoles[0] + "–"
                         + seen.resistorHoles[1]).append('\n');
-        text.append(check(false)).append("LED").append('\n');
+        text.append(check(seen.ledHoles != null)).append("Red LED")
+                .append(seen.ledHoles == null ? "" : " · " + seen.ledHoles[0] + "–" + seen.ledHoles[1])
+                .append('\n');
+        text.append(check(seen.buttonSideA != null)).append("Push button")
+                .append(seen.buttonSideA == null ? "" : " · " + String.join("/", seen.buttonSideA)
+                        + " | " + String.join("/", seen.buttonSideB)).append('\n');
         text.append(check(seen.positiveRailHole != null)).append("Red +5V wire")
                 .append(seen.positiveRailHole == null ? "" : " · rail " + seen.positiveRailHole.split(":")[0])
                 .append('\n');
@@ -907,6 +963,14 @@ public class MainActivity extends AppCompatActivity {
             JumperWireDetector.Jumper j = jumpers.get(jumpers.size() - 1);
             narrator.speak("jumper-" + announcedJumperCount, "I see a " + j.color + " wire from "
                     + j.holeA + " to " + j.holeB + ".");
+        }
+        if (seen.ledHoles != null && announcedParts.add("led")) {
+            narrator.speak("led-found", "I found the LED, in " + seen.ledHoles[0] + " and "
+                    + seen.ledHoles[1] + ".");
+        }
+        if (seen.buttonSideA != null && announcedParts.add("button")) {
+            narrator.speak("button-found", "I found the push button, across "
+                    + seen.buttonSideA[0] + " to " + seen.buttonSideB[seen.buttonSideB.length - 1] + ".");
         }
         if (seen.positiveRailHole != null && announcedParts.add("power+")) {
             narrator.speak("power-positive", "Red supply wire found on rail "

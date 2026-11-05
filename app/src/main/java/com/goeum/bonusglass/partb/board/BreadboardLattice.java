@@ -34,6 +34,8 @@ public final class BreadboardLattice {
     private static final int MIN_COLUMN_HOLES = 3;
 
     public final int columns;
+    /** Why the last fit returned null (debugging aid). */
+    public static volatile String lastFailure = "";
     /** Lattice (column, row position) -> frame. */
     private final double[] latticeToFrame;
     private final double[] frameToLattice;
@@ -158,7 +160,10 @@ public final class BreadboardLattice {
     public static BreadboardLattice fit(float[] holes, float[] boardCorners, int columns,
                                         int rotation, boolean turnedAround,
                                         BreadboardLattice previous) {
-        if (holes == null || boardCorners == null || holes.length < 2 * MIN_ROW_HOLES * 4) return null;
+        if (holes == null || boardCorners == null || holes.length < 2 * MIN_ROW_HOLES * 4) {
+            lastFailure = "too few holes";
+            return null;
+        }
         double[] frameToRect = squareToQuadInverse(boardCorners);
         if (frameToRect == null) return null;
         int n = holes.length / 2;
@@ -197,7 +202,15 @@ public final class BreadboardLattice {
             }
         }
         double[] rowFit = fitRowPattern(rows, pitch);
-        if (rowFit == null) return null;
+        if (rowFit == null) {
+            StringBuilder groups = new StringBuilder();
+            for (double[] row : rows) {
+                groups.append(String.format(Locale.US, " %.1f(%d)", row[0] / pitch, (int) row[1]));
+            }
+            lastFailure = String.format(Locale.US, "rows A-J not matched: pitch %.1f px, slopes %.2f/%.2f, row groups at (pitches):%s",
+                    pitch, rowSlope, columnSlope, groups);
+            return null;
+        }
         double vFirst = rowFit[0], rowPitch = rowFit[1];
 
         // Columns: holes on the ten terminal rows, indexed by a common column pitch and phase.
@@ -226,7 +239,10 @@ public final class BreadboardLattice {
         for (double[] p : terminal) counts[(int) Math.round((p[0] - phase) / columnPitch) - minIndex]++;
         int[] run = longestRun(counts);
         int found = run[1] - run[0] + 1;
-        if (found < columns) return null;
+        if (found < columns) {
+            lastFailure = "only " + found + " of " + columns + " columns found";
+            return null;
+        }
         // Row letters are printed at both ends of every row and look like faint holes, so the
         // surplus is split between the two ends.
         int extra = found - columns, trimStart = extra / 2;
@@ -329,15 +345,12 @@ public final class BreadboardLattice {
         int[] parent = new int[n];
         for (int i = 0; i < n; i++) parent[i] = i;
         double reach = pitch * 1.45, minAlignment = Math.cos(Math.toRadians(18));
-        for (int i = 0; i < n; i++) {
-            for (int j = i + 1; j < n; j++) {
-                double du = points[j][0] - points[i][0], dv = points[j][1] - points[i][1];
-                double length = Math.hypot(du, dv);
-                if (length > reach || length < 1e-6) continue;
-                if (Math.abs(rows ? du : dv) / length < minAlignment) continue;
-                parent[find(parent, i)] = find(parent, j);
-            }
-        }
+        double[] xs = new double[n], ys = new double[n];
+        for (int i = 0; i < n; i++) { xs[i] = points[i][0]; ys[i] = points[i][1]; }
+        new NeighborGrid(xs, ys, reach).forEachPairWithin(reach, (i, j, du, dv, length) -> {
+            if (length < 1e-6 || Math.abs(rows ? du : dv) / length < minAlignment) return;
+            parent[find(parent, i)] = find(parent, j);
+        });
         java.util.Map<Integer, List<double[]>> chains = new java.util.HashMap<>();
         for (int i = 0; i < n; i++) chains.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(points[i]);
         List<Double> slopes = new ArrayList<>();
@@ -443,13 +456,18 @@ public final class BreadboardLattice {
     }
 
     private static double medianNeighborDistance(double[][] points) {
+        if (points.length < 2) return -1;
+        double[] xs = new double[points.length], ys = new double[points.length];
+        double minX = Double.MAX_VALUE, maxX = -Double.MAX_VALUE;
+        for (int i = 0; i < points.length; i++) {
+            xs[i] = points[i][0]; ys[i] = points[i][1];
+            minX = Math.min(minX, xs[i]); maxX = Math.max(maxX, xs[i]);
+        }
+        // Holes are spaced about 1/30 of the board; cells of 1/20 keep neighbors one ring away.
+        NeighborGrid grid = new NeighborGrid(xs, ys, Math.max(4, (maxX - minX) / 20));
         List<Double> nearest = new ArrayList<>();
         for (int i = 0; i < points.length; i++) {
-            double best = Double.MAX_VALUE;
-            for (int j = 0; j < points.length; j++) {
-                if (i == j) continue;
-                best = Math.min(best, Math.hypot(points[i][0] - points[j][0], points[i][1] - points[j][1]));
-            }
+            double best = grid.nearestDistance(i, RECTIFIED_WIDTH);
             if (best < Double.MAX_VALUE) nearest.add(best);
         }
         if (nearest.isEmpty()) return -1;

@@ -46,8 +46,45 @@ public final class CircuitCatalog {
             Arrays.asList(POWER, LED_DRIVE, GROUND),
             Arrays.asList(required(POWER), required(LED_DRIVE), required(GROUND)));
 
+    // Push button between the supply and the resistor: 5V -> button -> resistor -> LED -> GND.
+    private static final TerminalRef BUTTON_A = TerminalRef.of("button", "a");
+    private static final TerminalRef BUTTON_B = TerminalRef.of("button", "b");
+    private static final ReferenceNet BUTTON_POWER = net("power", "Power to button",
+            SOURCE_5V, BUTTON_A);
+    private static final ReferenceNet BUTTON_RESISTOR = net("button_resistor", "Button to resistor",
+            BUTTON_B, RESISTOR_A);
+
+    private static final CircuitDefinition LED_BUTTON = new CircuitDefinition(
+            "led-button",
+            "LED with Push Button",
+            "Press the button to light the LED: power, a push button, a resistor, an LED, and ground. Assemble it in any order.",
+            "Beginner",
+            "10–15 min",
+            Arrays.asList("Small breadboard", "1 red LED", "1 resistor", "1 push button (4 legs)",
+                    "22 AWG solid-core wire", "Red and black supply wires"),
+            Arrays.asList(
+                    new ComponentDefinition("source", "POWER_SOURCE", "Power source",
+                            Arrays.asList(
+                                    new TerminalDefinition("5v", "5V", TerminalDefinition.Polarity.POSITIVE),
+                                    new TerminalDefinition("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE))),
+                    new ComponentDefinition("button", "PUSH_BUTTON", "Push button",
+                            Arrays.asList(
+                                    new TerminalDefinition("a", "Side A legs", TerminalDefinition.Polarity.NONE),
+                                    new TerminalDefinition("b", "Side B legs", TerminalDefinition.Polarity.NONE))),
+                    new ComponentDefinition("resistor", "RESISTOR", "Current-limiting resistor",
+                            Arrays.asList(
+                                    new TerminalDefinition("a", "Terminal A", TerminalDefinition.Polarity.NONE),
+                                    new TerminalDefinition("b", "Terminal B", TerminalDefinition.Polarity.NONE))),
+                    new ComponentDefinition("led", "LED", "Red LED",
+                            Arrays.asList(
+                                    new TerminalDefinition("anode", "Anode (long leg)", TerminalDefinition.Polarity.POSITIVE),
+                                    new TerminalDefinition("cathode", "Cathode (short leg)", TerminalDefinition.Polarity.NEGATIVE)))),
+            Arrays.asList(BUTTON_POWER, BUTTON_RESISTOR, LED_DRIVE, GROUND),
+            Arrays.asList(required(BUTTON_POWER), required(BUTTON_RESISTOR), required(LED_DRIVE),
+                    required(GROUND)));
+
     private static final List<CircuitDefinition> CIRCUITS =
-            Collections.singletonList(LED_MVP);
+            Collections.unmodifiableList(Arrays.asList(LED_BUTTON, LED_MVP));
 
     private CircuitCatalog() {}
 

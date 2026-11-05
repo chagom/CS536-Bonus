@@ -128,6 +128,106 @@ public final class BreadboardLattice {
         return builder.build();
     }
 
+    // Frame width / height of the unrotated video (1280 x 960); needed to undo the anisotropic
+    // normalized coordinates when recovering the camera's view of the board.
+    private static final double FRAME_ASPECT = 4.0 / 3.0;
+    // Used when the board is seen too frontally to recover the focal length from the grid.
+    private static final double DEFAULT_FOCAL = 1.5;   // in frame widths
+
+    /**
+     * Where on the board a point really stands when something {@code heightPitches} tall is
+     * seen at lattice position (column, rowPosition). Tall parts (LED domes, button bodies)
+     * appear shifted away from their legs when the board is seen at an angle; the camera's
+     * view of the board (rotation, distance, focal length) is recovered from the grid's
+     * homography, so the shift follows the head's current viewing angle.
+     */
+    public double[] baseOf(double column, double rowPosition, double heightPitches) {
+        double[] base = {column, rowPosition};
+        for (int i = 0; i < 4; i++) {
+            double[] shift = heightShift(base[0], base[1], heightPitches);
+            if (shift == null) return new double[]{column, rowPosition};
+            base = new double[]{column - shift[0], rowPosition - shift[1]};
+        }
+        return base;
+    }
+
+    /** Debug: recovered focal length (frame heights), board tilt and distance (pitches). */
+    public String poseSummary() {
+        double[] pose = cameraPose();
+        if (pose == null) return "no pose";
+        double[] r3 = {pose[6], pose[7], pose[8]};
+        double tilt = Math.toDegrees(Math.acos(Math.min(1, Math.abs(r3[2]) / norm(r3))));
+        return String.format(Locale.US, "focal %.2f heights, tilt %.0f deg, distance %.0f pitches",
+                pose[12], tilt, norm(new double[]{pose[9], pose[10], pose[11]}));
+    }
+
+    /** Apparent lattice displacement of a point raised {@code heightPitches} above (column, row). */
+    double[] heightShift(double column, double rowPosition, double heightPitches) {
+        double[] pose = cameraPose();
+        if (pose == null) return null;
+        // pose = r1(3), r2(3), r3(3), t(3), focal
+        double f = pose[12];
+        double[] point = new double[3];
+        for (int k = 0; k < 3; k++) {
+            point[k] = column * pose[k] + rowPosition * pose[3 + k] + heightPitches * pose[6 + k] + pose[9 + k];
+        }
+        if (point[2] <= 1e-9) return null;
+        // Back to normalized frame coordinates, then onto the board plane.
+        double px = f * point[0] / point[2], py = f * point[1] / point[2];
+        float x = (float) ((px + FRAME_ASPECT / 2) / FRAME_ASPECT), y = (float) (py + .5);
+        double[] apparent = latticePoint(x, y);
+        return new double[]{apparent[0] - column, apparent[1] - rowPosition};
+    }
+
+    /**
+     * Camera pose from the homography (Zhang's plane method, principal point at the frame
+     * center, square pixels): {r1, r2, r3, t, f} with r3 pointing from the board toward the
+     * camera, in pitch units. Coordinates are frame-height units centered on the frame.
+     */
+    private double[] cameraPose() {
+        // G: lattice -> centered frame coordinates (x scaled by the aspect, y in heights).
+        double[] g = latticeToFrame.clone();
+        double ax = FRAME_ASPECT;
+        for (int c = 0; c < 3; c++) {
+            g[c] = ax * g[c] - (ax / 2) * g[6 + c];
+            g[3 + c] = g[3 + c] - .5 * g[6 + c];
+        }
+        double g11 = g[0], g12 = g[1], g21 = g[3], g22 = g[4], g31 = g[6], g32 = g[7];
+        double f2 = Double.NaN;
+        if (Math.abs(g31 * g32) > 1e-12) f2 = -(g11 * g12 + g21 * g22) / (g31 * g32);
+        if (!(f2 > 0)) {
+            double denominator = g31 * g31 - g32 * g32;
+            if (Math.abs(denominator) > 1e-12) f2 = -(g11 * g11 + g21 * g21 - g12 * g12 - g22 * g22) / denominator;
+        }
+        double f = f2 > 0 && Math.sqrt(f2) < 20 ? Math.sqrt(f2) : DEFAULT_FOCAL * ax;
+        double[] h1 = {g[0] / f, g[3] / f, g[6]}, h2 = {g[1] / f, g[4] / f, g[7]}, h3 = {g[2] / f, g[5] / f, g[8]};
+        double scale = 2 / (norm(h1) + norm(h2));
+        double[] r1 = times(h1, scale), r2 = times(h2, scale), t = times(h3, scale);
+        if (t[2] < 0) { r1 = times(r1, -1); r2 = times(r2, -1); t = times(t, -1); }
+        double[] r3 = {r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2], r1[0] * r2[1] - r1[1] * r2[0]};
+        double length = norm(r3);
+        r3 = times(r3, 1 / length);
+        // "Up" from the board must point toward the camera (the camera sits at the origin).
+        if (r3[0] * t[0] + r3[1] * t[1] + r3[2] * t[2] > 0) r3 = times(r3, -1);
+        // r1/r2 have the pitch length; give the normal the same length so heights are in pitches.
+        r3 = times(r3, (norm(r1) + norm(r2)) / 2);
+        return new double[]{r1[0], r1[1], r1[2], r2[0], r2[1], r2[2], r3[0], r3[1], r3[2],
+                t[0], t[1], t[2], f};
+    }
+
+    private static double norm(double[] v) {
+        return Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    }
+
+    private static double[] times(double[] v, double k) {
+        return new double[]{v[0] * k, v[1] * k, v[2] * k};
+    }
+
+    /** For tests: a lattice from a known lattice -> frame homography. */
+    static BreadboardLattice fromHomography(int columns, double[] latticeToFrame) {
+        return new BreadboardLattice(columns, latticeToFrame);
+    }
+
     /** Distance between two frame points in hole pitches. */
     public double pitchDistance(float[] a, float[] b) {
         double[] p = latticePoint(a[0], a[1]), q = latticePoint(b[0], b[1]);

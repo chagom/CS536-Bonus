@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Replays a recorded glasses stream so the phone app can be tested without the glasses.
+
+Serves GET /h264 exactly like sender/H264StreamServer (same headers and packet framing),
+paced by the recorded presentation times, looping. Also serves GET /snapshot from the
+stills recorded alongside (x3pro_<time>_stillN.jpg), cycling through them.
+
+Usage:
+    python3 tools/replay_h264_server.py recordings/x3pro_<time>.h264stream
+    adb -s <phone> reverse tcp:8081 tcp:8081    # and tcp:8082 for /snapshot
+Then in Glass Viewer connect to http://127.0.0.1:8081/h264 as usual.
+"""
+import glob
+import itertools
+import socket
+import struct
+import sys
+import threading
+import time
+
+
+def load(path):
+    data = open(path, "rb").read()
+    end = data.index(b"\r\n\r\n") + 4
+    headers, body, packets, offset = data[:end], data[end:], [], 0
+    while offset + 16 <= len(body):
+        length, pts, flags = struct.unpack(">iqi", body[offset:offset + 16])
+        if length <= 0 or offset + 16 + length > len(body):
+            break
+        packets.append((pts, body[offset:offset + 16 + length]))
+        offset += 16 + length
+    return headers, packets
+
+
+def serve_stream(client, headers, packets):
+    with client:
+        client.recv(4096)
+        client.sendall(headers)
+        config, frames = packets[0], packets[1:]
+        client.sendall(config[1])
+        for loop in itertools.count():
+            start = time.monotonic()
+            first = frames[0][0]
+            for pts, packet in frames:
+                delay = (pts - first) / 1e6 - (time.monotonic() - start)
+                if delay > 0:
+                    time.sleep(delay)
+                client.sendall(packet)
+            print(f"loop {loop + 1} finished")
+
+
+def serve_snapshot(client, stills):
+    with client:
+        client.recv(4096)
+        jpeg = open(next(stills), "rb").read()
+        client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                       + str(len(jpeg)).encode() + b"\r\nConnection: close\r\n\r\n" + jpeg)
+
+
+def listen(port, handler):
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", port))
+    server.listen()
+    while True:
+        client, _ = server.accept()
+        threading.Thread(target=handler, args=(client,), daemon=True).start()
+
+
+def main(path):
+    headers, packets = load(path)
+    stills = sorted(glob.glob(path.rsplit(".", 1)[0] + "_still*.jpg"))
+    print(f"{len(packets)} packets; {len(stills)} stills; serving :8081/h264 and :8082/snapshot")
+    if stills:
+        cycle = itertools.cycle(stills)
+        threading.Thread(target=listen, args=(8082, lambda c: serve_snapshot(c, cycle)), daemon=True).start()
+    try:
+        listen(8081, lambda c: serve_stream(c, headers, packets))
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

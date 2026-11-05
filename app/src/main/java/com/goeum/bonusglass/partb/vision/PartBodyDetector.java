@@ -44,6 +44,9 @@ public final class PartBodyDetector {
     private static final int PITCH = 16;
     private static final double MARGIN = 1.5;
     private static final int CONFIRM = 3, WINDOW = 6;
+    // Heights (in hole pitches) of what the camera sees: the middle of a 5 mm LED dome on
+    // uncut legs, and the top of a 6 mm push button. Used to undo the viewing-angle shift.
+    private static final double LED_DOME_HEIGHT = 4.0, BUTTON_TOP_HEIGHT = 1.4;
 
     private final Voter<FootprintSelector.Led> leds = new Voter<>();
     private final Voter<FootprintSelector.Button> buttons = new Voter<>();
@@ -78,11 +81,12 @@ public final class PartBodyDetector {
             red.release();
             FootprintSelector.Led led = null;
             if (dome != null) {
-                led = change != null
-                        ? FootprintSelector.ledFromChanges(dome.column, dome.row, lattice.columns,
-                        blocked, change, dome.side * .55)
-                        : FootprintSelector.led(dome.column, dome.row, lattice.columns, blocked);
-                detail.append(String.format(Locale.US, "red dome at %.1f/%.1f", dome.column, dome.row));
+                // Leg holes barely change when a leg goes in; the dome is what changes, and it
+                // stands above the legs, so locate the legs under the dome's corrected base.
+                double[] base = lattice.baseOf(dome.column, dome.row, LED_DOME_HEIGHT);
+                led = FootprintSelector.led(base[0], base[1], lattice.columns, blocked);
+                detail.append(String.format(Locale.US, "red dome at %.1f/%.1f (base %.1f/%.1f)",
+                        dome.column, dome.row, base[0], base[1]));
                 ledPoint = lattice.framePoint(dome.column, dome.row);
             } else {
                 detail.append("no red dome");
@@ -98,10 +102,10 @@ public final class PartBodyDetector {
             dark.release();
             FootprintSelector.Button button = null;
             if (body != null) {
-                button = FootprintSelector.button(body.column, body.row, body.side, lattice.columns,
-                        blocked, change);
-                detail.append(String.format(Locale.US, ", square body %.1f pitches at %.1f/%.1f",
-                        body.side, body.column, body.row));
+                double[] base = lattice.baseOf(body.column, body.row, BUTTON_TOP_HEIGHT);
+                button = FootprintSelector.button(base[0], base[1], body.side, lattice.columns, blocked);
+                detail.append(String.format(Locale.US, ", square body %.1f pitches at %.1f/%.1f (base %.1f/%.1f)",
+                        body.side, body.column, body.row, base[0], base[1]));
                 buttonPoint = lattice.framePoint(body.column, body.row);
             } else {
                 detail.append(", no button body");

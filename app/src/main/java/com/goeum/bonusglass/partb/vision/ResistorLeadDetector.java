@@ -41,6 +41,7 @@ public final class ResistorLeadDetector {
     private final java.util.ArrayDeque<String> recentKeys = new java.util.ArrayDeque<>();
     private static final int MISSES_BEFORE_CLEAR = 4;
     private static final double MIN_CONFIDENCE = .45;
+    private static final double RESISTOR_BODY_HEIGHT = .6;   // pitches above the board
 
     private Mat baseline;                // canonical gray image of the empty board
     private java.io.File debugDirectory; // when set, the next detection saves its images there
@@ -193,7 +194,9 @@ public final class ResistorLeadDetector {
                 occupancy = holeChanges(current, baseline, cover, lattice.columns, body);
                 cover.release();
             }
-            LeadPairSelector.Pair pair = LeadPairSelector.select(body.column, body.rowPosition,
+            // The body lies a little above the board; undo the viewing-angle shift.
+            double[] base = lattice.baseOf(body.column, body.rowPosition, RESISTOR_BODY_HEIGHT);
+            LeadPairSelector.Pair pair = LeadPairSelector.select(base[0], base[1],
                     body.axisColumn, body.axisRow, body.lengthPitches, lattice.columns, occupancy,
                     blockedHoles);
             if (pair == null || pair.score < MIN_CONFIDENCE) {

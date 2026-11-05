@@ -35,9 +35,13 @@ public final class FootprintSelector {
             double p = BreadboardLattice.rowPosition(row);
             for (int column = Math.max(1, (int) centerColumn - 3);
                  column <= Math.min(columns, (int) centerColumn + 3); column++) {
-                if (column + 1 <= columns) scorer.consider(row, column, row, column + 1, p, p);
-                if (row + 1 < 10 && row != 4) {
-                    scorer.consider(row, column, row + 1, column, p, BreadboardLattice.rowPosition(row + 1));
+                // Legs are one hole apart, or bent to two (e.g. A18 and C18).
+                for (int span = 1; span <= 2; span++) {
+                    if (column + span <= columns) scorer.consider(row, column, row, column + span, p, p);
+                    int other = row + span;
+                    if (other < 10 && (row <= 4) == (other <= 4)) {
+                        scorer.consider(row, column, other, column, p, BreadboardLattice.rowPosition(other));
+                    }
                 }
             }
         }
@@ -60,7 +64,10 @@ public final class FootprintSelector {
             if (blocked.contains(a) || blocked.contains(b)) return;
             double offset = Math.hypot((c1 + c2) / 2.0 - centerColumn, (p1 + p2) / 2.0 - centerRow);
             if (offset > 1.3) return;
-            if (offset < bestScore) { bestScore = offset; best = new Led(a, b, offset); }
+            // Slight preference for neighbouring holes, the usual way to plug an LED.
+            double spread = Math.hypot(c2 - c1, p2 - p1);
+            double score = offset + .2 * (spread - 1);
+            if (score < bestScore) { bestScore = score; best = new Led(a, b, offset); }
         }
     }
 

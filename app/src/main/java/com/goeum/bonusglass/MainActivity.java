@@ -166,6 +166,7 @@ public class MainActivity extends AppCompatActivity {
     // pressed Disconnect. Frames are what everything else waits for.
     private volatile boolean userDisconnected;
     private static final long RECONNECT_DELAY_MS = 2000L;
+    private static final double FIT_MARGIN = 1.35;
     private volatile long lastFrameAtMs;
 
     // Registration of the see-through display with the real board (one homography per eye).
@@ -727,6 +728,7 @@ public class MainActivity extends AppCompatActivity {
                             Log.i("BoardLattice", "fit failed: " + BreadboardLattice.lastFailure);
                         }
                         stages[0] = SystemClock.elapsedRealtime();
+                        if (lattice != null) Log.d("BoardPose", lattice.poseSummary());
                         latestLattice = lattice;
                         boolean partsOnBoard = resistorDetector.sawBodyLastFrame()
                                 || !latestJumpers.isEmpty();
@@ -792,8 +794,10 @@ public class MainActivity extends AppCompatActivity {
                                 taken.add(knownResistor.terminalA);
                                 taken.add(knownResistor.terminalB);
                             }
+                            double[][] holeChanges = resistorDetector.holeChangeMap(sample, lattice);
+                            if (holeChanges != null) logTopChanges(holeChanges);
                             PartBodyDetector.Result parts = partDetector.detect(sample, lattice, taken,
-                                    resistorDetector.holeChangeMap(sample, lattice));
+                                    holeChanges);
                             latestParts = parts;
                             stages[4] = SystemClock.elapsedRealtime();
                             Log.i("FrameTiming", String.format(Locale.US,
@@ -1300,7 +1304,10 @@ public class MainActivity extends AppCompatActivity {
                         minY = Math.min(minY, sy); maxY = Math.max(maxY, sy);
                     }
                 }
-                double newZoom = Math.max(1, Math.min(6, 1 / Math.max(maxX - minX, maxY - minY)));
+                // Keep a margin around the glasses screen: if the alignment is a little off,
+                // a board the wearer sees inside the screen is still inside the camera.
+                double newZoom = Math.max(1, Math.min(6,
+                        1 / (Math.max(maxX - minX, maxY - minY) * FIT_MARGIN)));
                 double travel = (1 - 1 / newZoom) / 2;
                 double newDown = travel <= 0 ? 0 : clamp(((minX + maxX) / 2 - .5) / travel);
                 double newRight = travel <= 0 ? 0 : clamp(-((minY + maxY) / 2 - .5) / travel);
@@ -1373,6 +1380,21 @@ public class MainActivity extends AppCompatActivity {
         } finally {
             connection.disconnect();
         }
+    }
+
+    /** Debug: the holes that changed most against the empty board. */
+    private static void logTopChanges(double[][] change) {
+        java.util.List<double[]> all = new java.util.ArrayList<>();
+        for (int row = 0; row < change.length; row++)
+            for (int column = 1; column < change[row].length; column++)
+                if (change[row][column] > .15) all.add(new double[]{change[row][column], row, column});
+        all.sort((x, y) -> Double.compare(y[0], x[0]));
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < Math.min(16, all.size()); i++) {
+            text.append(BreadboardLattice.name((int) all.get(i)[1], (int) all.get(i)[2]))
+                    .append(String.format(Locale.US, "=%.2f ", all.get(i)[0]));
+        }
+        Log.d("HoleChanges", text.toString());
     }
 
     private void scheduleReconnect(int session) {

@@ -16,3 +16,4 @@ local.properties
 simulator/*.mp4
 agent_server/captures/
 __pycache__/
+recordings/

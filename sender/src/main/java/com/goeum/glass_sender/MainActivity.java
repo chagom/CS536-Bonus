@@ -1,6 +1,7 @@
 package com.goeum.glass_sender;
 
 import android.Manifest;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
@@ -25,8 +26,10 @@ import android.graphics.Matrix;
 import android.os.Build;
 
 import android.view.Gravity;
+import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.FrameLayout;
 
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -50,6 +53,12 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private ImageView leftEye;
     private ImageView rightEye;
+    private AgentAvatarView leftAgent;
+    private AgentAvatarView rightAgent;
+    private AlignmentOverlayView leftAlignment;
+    private AlignmentOverlayView rightAlignment;
+    private static final String DISPLAY_PREFS = "display_mode";
+    private AgentGuidanceServer agentGuidanceServer;
 
     private int streamWidth;
     private int streamHeight;
@@ -60,7 +69,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private int previewFrameInterval;
     private int videoRotation;
 
-    private Camera2H264Pipeline x3Pipeline;
+    private volatile Camera2H264Pipeline x3Pipeline;
 
     private enum X3PipelineMode {
         CAMERA1_JPEG,
@@ -74,10 +83,10 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 //            X3PipelineMode.CAMERA1_JPEG;
     private void configureDevice() {
         if (isX3Pro()) {
-            streamWidth = 640;
-            streamHeight = 480;
+            streamWidth = 1280;
+            streamHeight = 960;
             streamFps = 30;
-            streamBitrate = 3_000_000;
+            streamBitrate = 8_000_000;
 
             previewJpegQuality = 85;
             previewFrameInterval = 2;
@@ -101,17 +110,40 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 //        logAvcEncoders();
         configureDevice();
 
+        if (keepsX3StreamAlive()) {
+            startStreamingKeepAlive();
+        }
+
         status = findViewById(R.id.status);
         preview = findViewById(R.id.preview);
 
         if (isX3Pro()) { setupX3StereoPreview(); }
+
+        if (isX3Pro()) {
+            try {
+                agentGuidanceServer = new AgentGuidanceServer(command -> runOnUiThread(() -> {
+                    if (leftAgent != null) leftAgent.showAgent(command.level, command.message);
+                    if (rightAgent != null) rightAgent.showAgent(command.level, command.message);
+                }));
+                agentGuidanceServer.setSnapshotProvider(this::takeX3Snapshot);
+                agentGuidanceServer.setCameraControl(this::configureX3Camera);
+                agentGuidanceServer.setDisplayControl(this::handleDisplayCommand);
+                agentGuidanceServer.start();
+            } catch (Exception error) {
+                Log.e("AgentGuidanceServer", "Unable to start", error);
+            }
+        }
 
         preview.getHolder().addCallback(this);
     }
 
     @Override protected void onPause() {
         resumed = false;
-        stopCamera();
+        if (keepsX3StreamAlive()) {
+            Log.i("GlassSender", "Activity paused; keeping X3 stream active");
+        } else {
+            stopCamera();
+        }
         super.onPause();
     }
 
@@ -171,7 +203,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
         preview.setLayoutParams(cameraSurfaceParams);
 
-        // 화면을 좌우 두 부분으로 나눈다.
+        // Split the display into left and right eye regions.
         LinearLayout eyeRow = new LinearLayout(this);
         eyeRow.setOrientation(LinearLayout.HORIZONTAL);
 
@@ -200,8 +232,28 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                         1f
                 );
 
-        eyeRow.addView(leftEye, eyeParams);
-        eyeRow.addView(rightEye,
+        FrameLayout leftContainer = new FrameLayout(this);
+        FrameLayout rightContainer = new FrameLayout(this);
+        leftAgent = new AgentAvatarView(this);
+        rightAgent = new AgentAvatarView(this);
+        leftContainer.addView(leftEye, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        leftContainer.addView(leftAgent, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        rightContainer.addView(rightEye, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        rightContainer.addView(rightAgent, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        leftAlignment = new AlignmentOverlayView(this);
+        rightAlignment = new AlignmentOverlayView(this);
+        leftContainer.addView(leftAlignment, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        rightContainer.addView(rightAlignment, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        applyDisplayMode(getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
+                .getString("mode", "overlay"));
+        eyeRow.addView(leftContainer, eyeParams);
+        eyeRow.addView(rightContainer,
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
     }
 
@@ -243,12 +295,135 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         return output.toByteArray();
     }
 
+    private static final String CAMERA_PREFS = "camera_view";
+
+    /**
+     * Commands from the phone, on a server thread:
+     *  /display?mode=overlay|video   overlay hides the camera picture (see-through view)
+     *  /calib?eye=left|right&x=&y=   shows a calibration cross in one eye; /calib?hide=1 hides it
+     *  /overlay?left=8 floats&right=8 floats   board outline per eye; /overlay?clear=1
+     * Coordinates are 0..1 within each eye's half of the display.
+     */
+    private String handleDisplayCommand(String path, java.util.Map<String, String> query) {
+        try {
+            switch (path) {
+                case "/display": {
+                    String mode = query.getOrDefault("mode", "overlay");
+                    if (!mode.equals("overlay") && !mode.equals("video")) return "mode must be overlay or video";
+                    getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE).edit().putString("mode", mode).apply();
+                    runOnUiThread(() -> applyDisplayMode(mode));
+                    return "display " + mode;
+                }
+                case "/calib": {
+                    if (query.containsKey("hide")) {
+                        runOnUiThread(() -> showCross(null, null));
+                        return "cross hidden";
+                    }
+                    String eye = query.getOrDefault("eye", "left");
+                    float[] point = {Float.parseFloat(query.get("x")), Float.parseFloat(query.get("y"))};
+                    runOnUiThread(() -> showCross(eye, point));
+                    return "cross " + eye + " " + point[0] + "," + point[1];
+                }
+                case "/overlay": {
+                    float[] left = query.containsKey("clear") ? null : floats(query.get("left"));
+                    float[] right = query.containsKey("clear") ? null : floats(query.get("right"));
+                    runOnUiThread(() -> {
+                        if (leftAlignment != null) leftAlignment.setBoard(left);
+                        if (rightAlignment != null) rightAlignment.setBoard(right);
+                    });
+                    return "ok";
+                }
+                default:
+                    return "unknown " + path;
+            }
+        } catch (RuntimeException error) {
+            return "bad request: " + error.getMessage();
+        }
+    }
+
+    private static float[] floats(String csv) {
+        if (csv == null || csv.isEmpty()) return null;
+        String[] parts = csv.split(",");
+        float[] values = new float[parts.length];
+        for (int i = 0; i < parts.length; i++) values[i] = Float.parseFloat(parts[i]);
+        return values;
+    }
+
+    private void applyDisplayMode(String mode) {
+        int visibility = "video".equals(mode) ? View.VISIBLE : View.INVISIBLE;
+        if (leftEye != null) leftEye.setVisibility(visibility);
+        if (rightEye != null) rightEye.setVisibility(visibility);
+    }
+
+    private void showCross(String eye, float[] point) {
+        if (leftAlignment != null) leftAlignment.setCross("left".equals(eye) ? point : null);
+        if (rightAlignment != null) rightAlignment.setCross("right".equals(eye) ? point : null);
+    }
+
+    /**
+     * Updates the digital zoom from GET /camera?zoom=2&down=0.5&right=0. down/right move the
+     * zoomed window within the wearer's view (-1..1 of the available travel). Saved on the
+     * glasses so the setting survives restarts. Called on a server thread.
+     */
+    private String configureX3Camera(java.util.Map<String, String> query) {
+        android.content.SharedPreferences prefs = getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE);
+        android.content.SharedPreferences.Editor editor = prefs.edit();
+        try {
+            for (String key : new String[]{"zoom", "down", "right"}) {
+                if (query.containsKey(key)) editor.putFloat(key, Float.parseFloat(query.get(key)));
+            }
+        } catch (NumberFormatException error) {
+            return "Numbers only: zoom (>=1), down and right (-1..1)";
+        }
+        editor.apply();
+        applyCameraView();
+        return String.format(java.util.Locale.US, "zoom=%.2f down=%.2f right=%.2f",
+                prefs.getFloat("zoom", 1f), prefs.getFloat("down", 0f), prefs.getFloat("right", 0f));
+    }
+
+    private void applyCameraView() {
+        Camera2H264Pipeline pipeline = x3Pipeline;
+        if (pipeline == null) return;
+        android.content.SharedPreferences prefs = getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE);
+        float zoom = Math.max(1f, prefs.getFloat("zoom", 1f));
+        float down = Math.max(-1f, Math.min(1f, prefs.getFloat("down", 0f)));
+        float right = Math.max(-1f, Math.min(1f, prefs.getFloat("right", 0f)));
+        float travel = (1f - 1f / zoom) / 2f;
+        // The sensor is mounted rotated: with a 90 degree video rotation the wearer's "down"
+        // runs along sensor +x and the wearer's "right" along sensor -y.
+        float centerX, centerY;
+        if (videoRotation == 90) {
+            centerX = .5f + down * travel;
+            centerY = .5f - right * travel;
+        } else {
+            centerX = .5f + right * travel;
+            centerY = .5f + down * travel;
+        }
+        pipeline.setCrop(zoom, centerX, centerY);
+    }
+
+    /** Called on a server thread; blocks until the camera delivers a full-resolution still. */
+    private byte[] takeX3Snapshot(long timeoutMs) {
+        Camera2H264Pipeline pipeline = x3Pipeline;
+        if (pipeline == null) return null;
+        java.util.concurrent.CompletableFuture<byte[]> still =
+                new java.util.concurrent.CompletableFuture<>();
+        pipeline.captureStill(still::complete);
+        try {
+            return still.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (Exception error) {
+            Log.w("GlassSender", "Snapshot timed out", error);
+            return null;
+        }
+    }
+
     private void startX3Camera2() {
         if (x3Pipeline != null) {
             return;
         }
 
         try {
+            startStreamingKeepAlive();
             h264server = new H264StreamServer(
                     getGlassName(),
                     streamWidth,
@@ -319,6 +494,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             );
 
             x3Pipeline.start();
+            applyCameraView();
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             report("Opening Camera2 direct encoder");
         } catch (Exception error) {
@@ -328,7 +504,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     }
 
     private void startCamera() {
-        if (!resumed || !preview.getHolder().getSurface().isValid()) {
+        boolean canStartWhilePaused = keepsX3StreamAlive();
+        if ((!resumed && !canStartWhilePaused) || !preview.getHolder().getSurface().isValid()) {
             return;
         }
 
@@ -598,7 +775,17 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             server.close();
             server = null;
         }
+        stopStreamingKeepAlive();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    @Override protected void onDestroy() {
+        stopCamera();
+        if (agentGuidanceServer != null) {
+            agentGuidanceServer.close();
+            agentGuidanceServer = null;
+        }
+        super.onDestroy();
     }
 
     @Override
@@ -626,6 +813,27 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     @Override
     public void surfaceDestroyed(SurfaceHolder h) {
-        stopCamera();
+        if (keepsX3StreamAlive()) {
+            Log.i("GlassSender", "Preview surface destroyed; keeping X3 stream active");
+        } else {
+            stopCamera();
+        }
+    }
+
+    private boolean keepsX3StreamAlive() {
+        return isX3Pro() && X3_MODE == X3PipelineMode.CAMERA2_H264;
+    }
+
+    private void startStreamingKeepAlive() {
+        Intent serviceIntent = new Intent(this, StreamingKeepAliveService.class);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent);
+        } else {
+            startService(serviceIntent);
+        }
+    }
+
+    private void stopStreamingKeepAlive() {
+        stopService(new Intent(this, StreamingKeepAliveService.class));
     }
 }

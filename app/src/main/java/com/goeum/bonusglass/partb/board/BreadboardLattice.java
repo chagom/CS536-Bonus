@@ -1,0 +1,511 @@
+package com.goeum.bonusglass.partb.board;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Printed-coordinate grid of a breadboard's terminal strip (rows A-J, columns 1..N) fitted to
+ * the holes the tracker detected in one video frame. Converts between frame coordinates
+ * (normalized 0..1 of the unrotated video frame) and hole names such as "G15", including holes
+ * that are hidden under a component.
+ *
+ * Orientation follows the wearer's view, because the video frame itself is rotated: row A is
+ * the terminal row nearest the wearer and column 1 is on the wearer's left. Set
+ * {@code turnedAround} when the board lies the other way round.
+ *
+ * Pure Java so the fit can be unit tested on recorded frames.
+ */
+public final class BreadboardLattice {
+    /** Row positions of A..J in pitches: A-E, the three-pitch center channel, F-J. */
+    static final double[] ROW_POSITIONS = {0, 1, 2, 3, 4, 7, 8, 9, 10, 11};
+    private static final int RECTIFIED_WIDTH = 640, RECTIFIED_HEIGHT = 400;
+    /**
+     * Power rails, two per side, measured on the half-size board: the inner rail lies 2.9
+     * pitches beyond the outer terminal row (A or J), the outer rail 3.9 pitches. Each rail
+     * line is one conductive strip. Names: RA1/RA2 on the row-A side (1 = inner), RJ1/RJ2 on
+     * the row-J side; a rail hole is named by its line and nearest column, e.g. "RJ2:12".
+     */
+    public static final String[] RAIL_LINES = {"RA1", "RA2", "RJ1", "RJ2"};
+    static final double[] RAIL_POSITIONS = {-2.9, -3.9, 11 + 2.9, 11 + 3.9};
+    private static final int MIN_ROW_HOLES = 8;
+    private static final int MIN_COLUMN_HOLES = 3;
+
+    public final int columns;
+    /** Lattice (column, row position) -> frame. */
+    private final double[] latticeToFrame;
+    private final double[] frameToLattice;
+
+    private BreadboardLattice(int columns, double[] latticeToFrame) {
+        this.columns = columns;
+        this.latticeToFrame = latticeToFrame;
+        this.frameToLattice = invert(latticeToFrame);
+    }
+
+    /** Frame point (normalized) of lattice coordinates: column 1..N, row position 0..11 pitches. */
+    public float[] framePoint(double column, double rowPosition) {
+        return apply(latticeToFrame, column, rowPosition);
+    }
+
+    /** Row position (pitches from row A) of row index 0..9. */
+    public static double rowPosition(int rowIndex) {
+        return ROW_POSITIONS[rowIndex];
+    }
+
+    /** Frame point of a hole such as "G15", or null for a name outside the terminal strip. */
+    public float[] framePoint(String hole) {
+        if (hole == null || hole.length() < 2) return null;
+        int row = Character.toUpperCase(hole.charAt(0)) - 'A';
+        int column;
+        try {
+            column = Integer.parseInt(hole.substring(1));
+        } catch (NumberFormatException error) {
+            return null;
+        }
+        if (row < 0 || row >= ROW_POSITIONS.length || column < 1 || column > columns) return null;
+        return apply(latticeToFrame, column, ROW_POSITIONS[row]);
+    }
+
+    /** Lattice coordinates (column, row position in pitches) of a frame point. */
+    public double[] latticePoint(float x, float y) {
+        float[] p = apply(frameToLattice, x, y);
+        return new double[]{p[0], p[1]};
+    }
+
+    /** Nearest terminal hole to a frame point, e.g. "G15", or null when off the strip. */
+    public String nearestHole(float x, float y) {
+        double[] lattice = latticePoint(x, y);
+        int column = (int) Math.round(lattice[0]);
+        if (column < 1 || column > columns) return null;
+        int best = -1;
+        double bestGap = Double.MAX_VALUE;
+        for (int i = 0; i < ROW_POSITIONS.length; i++) {
+            double gap = Math.abs(lattice[1] - ROW_POSITIONS[i]);
+            if (gap < bestGap) { bestGap = gap; best = i; }
+        }
+        if (bestGap > .75) return null;
+        return name(best, column);
+    }
+
+    /** Nearest power-rail hole to a frame point, e.g. "RJ2:12", or null when not on a rail. */
+    public String nearestRailHole(float x, float y) {
+        double[] lattice = latticePoint(x, y);
+        int column = (int) Math.round(lattice[0]);
+        if (column < 1 || column > columns) return null;
+        int best = -1;
+        double bestGap = Double.MAX_VALUE;
+        for (int i = 0; i < RAIL_POSITIONS.length; i++) {
+            double gap = Math.abs(lattice[1] - RAIL_POSITIONS[i]);
+            if (gap < bestGap) { bestGap = gap; best = i; }
+        }
+        return bestGap > .6 ? null : RAIL_LINES[best] + ":" + column;
+    }
+
+    /** Row position (pitches from row A) of a rail line, or NaN for an unknown name. */
+    public static double railPosition(String railLine) {
+        for (int i = 0; i < RAIL_LINES.length; i++) {
+            if (RAIL_LINES[i].equals(railLine)) return RAIL_POSITIONS[i];
+        }
+        return Double.NaN;
+    }
+
+    /**
+     * Factory connections of a half-size style board: in each column A-E are joined and F-J
+     * are joined, and every rail line is one strip. Rail holes are named per terminal column.
+     */
+    public static BreadboardDefinition definition(int columns) {
+        BreadboardDefinition.Builder builder = BreadboardDefinition.builder("half-" + columns);
+        for (int column = 1; column <= columns; column++) {
+            for (int row = 0; row < ROW_POSITIONS.length; row++) {
+                builder.addHole(name(row, column), (row < 5 ? "AE" : "FJ") + column);
+            }
+            for (String rail : RAIL_LINES) builder.addHole(rail + ":" + column, rail);
+        }
+        return builder.build();
+    }
+
+    /** Distance between two frame points in hole pitches. */
+    public double pitchDistance(float[] a, float[] b) {
+        double[] p = latticePoint(a[0], a[1]), q = latticePoint(b[0], b[1]);
+        return Math.hypot(p[0] - q[0], p[1] - q[1]);
+    }
+
+    public static String name(int rowIndex, int column) {
+        return String.format(Locale.US, "%c%d", (char) ('A' + rowIndex), column);
+    }
+
+    /**
+     * Fits the lattice.
+     * @param holes        detected hole centers x0,y0,x1,y1,... (normalized frame coordinates)
+     * @param boardCorners the tracker's quad around the hole grid (normalized frame coordinates)
+     * @param columns      terminal columns on this board (30 for a half-size board)
+     * @param rotation     video rotation that makes the frame upright for the wearer (0 or 90)
+     * @param turnedAround true when the board lies with row A away from the wearer
+     * @return the lattice, or null when rows A-J or all columns cannot be found
+     */
+    public static BreadboardLattice fit(float[] holes, float[] boardCorners, int columns,
+                                        int rotation, boolean turnedAround) {
+        return fit(holes, boardCorners, columns, rotation, turnedAround, null);
+    }
+
+    /**
+     * Like {@link #fit(float[], float[], int, int, boolean)}, using the previous frame's
+     * lattice to settle which detected column is column 1 when the printed row letters at
+     * the row ends are seen in one frame and missed in the next.
+     */
+    public static BreadboardLattice fit(float[] holes, float[] boardCorners, int columns,
+                                        int rotation, boolean turnedAround,
+                                        BreadboardLattice previous) {
+        if (holes == null || boardCorners == null || holes.length < 2 * MIN_ROW_HOLES * 4) return null;
+        double[] frameToRect = squareToQuadInverse(boardCorners);
+        if (frameToRect == null) return null;
+        int n = holes.length / 2;
+        double[][] uv = new double[n][];
+        for (int i = 0; i < n; i++) {
+            float[] p = apply(frameToRect, holes[i * 2], holes[i * 2 + 1]);
+            uv[i] = new double[]{p[0] * RECTIFIED_WIDTH, p[1] * RECTIFIED_HEIGHT};
+        }
+        double pitch = medianNeighborDistance(uv);
+        if (pitch <= 0) return null;
+        // The tracker's quad is a rectangle, not an exact perspective fit, so rows and columns
+        // can lean a little in rectified space. Measure the lean from chains of neighboring
+        // holes and work in de-skewed coordinates, where rows are flat and columns upright.
+        double uCenter = 0, vCenter = 0;
+        for (double[] p : uv) { uCenter += p[0] / n; vCenter += p[1] / n; }
+        double rowSlope = chainSlope(uv, pitch, true);      // dv/du along a row
+        double columnSlope = chainSlope(uv, pitch, false);  // du/dv along a column
+        for (double[] p : uv) {
+            double u = p[0], v = p[1];
+            p[0] = u - columnSlope * (v - vCenter);
+            p[1] = v - rowSlope * (u - uCenter);
+        }
+
+        // Rows: group by v, then match the A..J pattern (also tells rows from rail rows).
+        Arrays.sort(uv, (a, b) -> Double.compare(a[1], b[1]));
+        List<double[]> rows = new ArrayList<>();   // {center v, count}
+        int start = 0;
+        for (int i = 1; i <= n; i++) {
+            if (i == n || uv[i][1] - uv[i - 1][1] > pitch * .4) {
+                if (i - start >= MIN_ROW_HOLES) {
+                    double sum = 0;
+                    for (int k = start; k < i; k++) sum += uv[k][1];
+                    rows.add(new double[]{sum / (i - start), i - start});
+                }
+                start = i;
+            }
+        }
+        double[] rowFit = fitRowPattern(rows, pitch);
+        if (rowFit == null) return null;
+        double vFirst = rowFit[0], rowPitch = rowFit[1];
+
+        // Columns: holes on the ten terminal rows, indexed by a common column pitch and phase.
+        List<double[]> terminal = new ArrayList<>();
+        List<List<Double>> rowUs = new ArrayList<>();
+        for (int r = 0; r < ROW_POSITIONS.length; r++) rowUs.add(new ArrayList<>());
+        for (double[] p : uv) {
+            for (int r = 0; r < ROW_POSITIONS.length; r++) {
+                if (Math.abs(p[1] - (vFirst + ROW_POSITIONS[r] * rowPitch)) < rowPitch * .35) {
+                    terminal.add(p);
+                    rowUs.get(r).add(p[0]);
+                    break;
+                }
+            }
+        }
+        double columnPitch = columnPitch(rowUs, pitch);
+        double phase = circularPhase(terminal, columnPitch);
+        int minIndex = Integer.MAX_VALUE, maxIndex = Integer.MIN_VALUE;
+        for (double[] p : terminal) {
+            int k = (int) Math.round((p[0] - phase) / columnPitch);
+            minIndex = Math.min(minIndex, k);
+            maxIndex = Math.max(maxIndex, k);
+        }
+        if (minIndex > maxIndex) return null;
+        int[] counts = new int[maxIndex - minIndex + 1];
+        for (double[] p : terminal) counts[(int) Math.round((p[0] - phase) / columnPitch) - minIndex]++;
+        int[] run = longestRun(counts);
+        int found = run[1] - run[0] + 1;
+        if (found < columns) return null;
+        // Row letters are printed at both ends of every row and look like faint holes, so the
+        // surplus is split between the two ends.
+        int extra = found - columns, trimStart = extra / 2;
+        if (extra % 2 == 1 && counts[run[0]] < counts[run[1]]) trimStart++;
+        if (previous != null && extra > 0) {
+            trimStart = closestToPrevious(previous, frameToRect, rowSlope, columnSlope, uCenter,
+                    vCenter, phase + (minIndex + run[0]) * columnPitch, columnPitch, extra,
+                    vFirst + 5.5 * rowPitch, columns, trimStart);
+        }
+        double uFirst = phase + (minIndex + run[0] + trimStart) * columnPitch;
+        double uLast = uFirst + (columns - 1) * columnPitch;
+        double vLast = vFirst + ROW_POSITIONS[ROW_POSITIONS.length - 1] * rowPitch;
+
+        // Decide which end is column 1 and which side is row A, in the wearer's view.
+        double[] rectToFrame = multiply(invert(frameToRect), multiply(
+                new double[]{1.0 / RECTIFIED_WIDTH, 0, 0, 0, 1.0 / RECTIFIED_HEIGHT, 0, 0, 0, 1},
+                invert(new double[]{1, -columnSlope, columnSlope * vCenter,
+                        -rowSlope, 1, rowSlope * uCenter, 0, 0, 1})));
+        // rectToFrame now takes de-skewed rectified pixels.
+        boolean flipColumns = !increasesTowardWearerRight(rectToFrame, uFirst, uLast,
+                (vFirst + vLast) / 2, rotation, true);
+        boolean flipRows = !increasesTowardWearerRight(rectToFrame, vFirst, vLast,
+                (uFirst + uLast) / 2, rotation, false);
+        if (turnedAround) { flipColumns = !flipColumns; flipRows = !flipRows; }
+        double u1 = flipColumns ? uLast : uFirst, uStep = flipColumns ? -columnPitch : columnPitch;
+        double vA = flipRows ? vLast : vFirst, vStep = flipRows ? -rowPitch : rowPitch;
+
+        // lattice (c, p) -> de-skewed pixels -> rectified pixels -> normalized rectified -> frame
+        double[] latticeToDeskewed = {uStep, 0, u1 - uStep, 0, vStep, vA, 0, 0, 1};
+        // De-skewing was u' = u - cs (v - vc), v' = v - rs (u - uc); undo it.
+        double[] skew = {1, -columnSlope, columnSlope * vCenter,
+                -rowSlope, 1, rowSlope * uCenter, 0, 0, 1};
+        double[] toNormalized = {1.0 / RECTIFIED_WIDTH, 0, 0, 0, 1.0 / RECTIFIED_HEIGHT, 0, 0, 0, 1};
+        double[] latticeToRect = multiply(toNormalized, multiply(invert(skew), latticeToDeskewed));
+        return new BreadboardLattice(columns, multiply(invert(frameToRect), latticeToRect));
+    }
+
+    /**
+     * Picks how many detected columns to drop at the start so the strip's two end columns land
+     * where the previous lattice had its end columns (1 and N, in either order).
+     */
+    private static int closestToPrevious(BreadboardLattice previous, double[] frameToRect,
+                                         double rowSlope, double columnSlope, double uCenter,
+                                         double vCenter, double runStartU, double columnPitch,
+                                         int extra, double vMiddle, int columns, int fallback) {
+        double[] deskewedToFrame = multiply(invert(frameToRect), multiply(
+                new double[]{1.0 / RECTIFIED_WIDTH, 0, 0, 0, 1.0 / RECTIFIED_HEIGHT, 0, 0, 0, 1},
+                invert(new double[]{1, -columnSlope, columnSlope * vCenter,
+                        -rowSlope, 1, rowSlope * uCenter, 0, 0, 1})));
+        int best = fallback;
+        double bestError = Double.MAX_VALUE;
+        for (int trim = 0; trim <= extra; trim++) {
+            double first = runStartU + trim * columnPitch, last = first + (columns - 1) * columnPitch;
+            float[] a = apply(deskewedToFrame, first, vMiddle), b = apply(deskewedToFrame, last, vMiddle);
+            double ca = previous.latticePoint(a[0], a[1])[0], cb = previous.latticePoint(b[0], b[1])[0];
+            double error = Math.min(Math.abs(ca - 1) + Math.abs(cb - columns),
+                    Math.abs(ca - columns) + Math.abs(cb - 1));
+            if (error < bestError) { bestError = error; best = trim; }
+        }
+        // Only trust the previous frame when it clearly agrees (the board barely moved).
+        return bestError < 1.0 ? best : fallback;
+    }
+
+    /**
+     * Column axis: true when the direction from {@code first} to {@code last} points to the
+     * wearer's right. Row axis (columnsAxis=false): true when it points away from the wearer,
+     * so that row A ends up nearest the wearer.
+     */
+    private static boolean increasesTowardWearerRight(double[] rectToFrame, double first,
+                                                      double last, double across, int rotation,
+                                                      boolean columnsAxis) {
+        double[] a = columnsAxis ? new double[]{first, across} : new double[]{across, first};
+        double[] b = columnsAxis ? new double[]{last, across} : new double[]{across, last};
+        float[] fa = apply(rectToFrame, a[0], a[1]);
+        float[] fb = apply(rectToFrame, b[0], b[1]);
+        double[] ua = upright(fa, rotation), ub = upright(fb, rotation);
+        double dx = ub[0] - ua[0], dy = ub[1] - ua[1];
+        if (columnsAxis) return Math.abs(dx) >= Math.abs(dy) ? dx > 0 : dy < 0;
+        // Away from the wearer is up on the upright view.
+        return Math.abs(dy) >= Math.abs(dx) ? dy < 0 : dx > 0;
+    }
+
+    /** Frame point in the wearer's upright view (normalized), for a clockwise video rotation. */
+    static double[] upright(float[] frame, int rotation) {
+        switch (((rotation % 360) + 360) % 360) {
+            case 90: return new double[]{1 - frame[1], frame[0]};
+            case 180: return new double[]{1 - frame[0], 1 - frame[1]};
+            case 270: return new double[]{frame[1], 1 - frame[0]};
+            default: return new double[]{frame[0], frame[1]};
+        }
+    }
+
+    /**
+     * Median slope of chains of neighboring holes: dv/du along rows (rows=true) or du/dv
+     * along columns. Chains link holes within 1.45 pitches whose offset is within 18 degrees
+     * of the axis; only chains of at least five holes count.
+     */
+    private static double chainSlope(double[][] points, double pitch, boolean rows) {
+        int n = points.length;
+        int[] parent = new int[n];
+        for (int i = 0; i < n; i++) parent[i] = i;
+        double reach = pitch * 1.45, minAlignment = Math.cos(Math.toRadians(18));
+        for (int i = 0; i < n; i++) {
+            for (int j = i + 1; j < n; j++) {
+                double du = points[j][0] - points[i][0], dv = points[j][1] - points[i][1];
+                double length = Math.hypot(du, dv);
+                if (length > reach || length < 1e-6) continue;
+                if (Math.abs(rows ? du : dv) / length < minAlignment) continue;
+                parent[find(parent, i)] = find(parent, j);
+            }
+        }
+        java.util.Map<Integer, List<double[]>> chains = new java.util.HashMap<>();
+        for (int i = 0; i < n; i++) chains.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(points[i]);
+        List<Double> slopes = new ArrayList<>();
+        for (List<double[]> chain : chains.values()) {
+            if (chain.size() < 5) continue;
+            double mx = 0, my = 0;
+            for (double[] p : chain) { mx += (rows ? p[0] : p[1]) / chain.size(); my += (rows ? p[1] : p[0]) / chain.size(); }
+            double sxx = 0, sxy = 0;
+            for (double[] p : chain) {
+                double x = (rows ? p[0] : p[1]) - mx, y = (rows ? p[1] : p[0]) - my;
+                sxx += x * x; sxy += x * y;
+            }
+            if (sxx > 1e-6) slopes.add(sxy / sxx);
+        }
+        if (slopes.isEmpty()) return 0;
+        Collections.sort(slopes);
+        return slopes.get(slopes.size() / 2);
+    }
+
+    private static int find(int[] parent, int i) {
+        while (parent[i] != i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
+    }
+
+    /** {first row center, row pitch} for the best match of the A..J pattern, or null. */
+    private static double[] fitRowPattern(List<double[]> rows, double pitch) {
+        if (rows.size() < 6) return null;
+        int bestMatches = 0;
+        double bestScore = -1, bestOffset = 0, bestScale = pitch;
+        for (double factor = .8; factor <= 1.21; factor += .02) {
+            double scale = pitch * factor;
+            for (double[] anchor : rows) {
+                for (double slot : ROW_POSITIONS) {
+                    double offset = anchor[0] - slot * scale;
+                    int matches = 0;
+                    double score = 0;
+                    for (double position : ROW_POSITIONS) {
+                        double target = offset + position * scale;
+                        double nearest = Double.MAX_VALUE, count = 0;
+                        for (double[] row : rows) {
+                            double gap = Math.abs(row[0] - target);
+                            if (gap < nearest) { nearest = gap; count = row[1]; }
+                        }
+                        if (nearest < scale * .3) {
+                            matches++;
+                            score += count * (1 - nearest / (scale * .3));
+                        }
+                    }
+                    if (matches > bestMatches || (matches == bestMatches && score > bestScore)) {
+                        bestMatches = matches;
+                        bestScore = score;
+                        bestOffset = offset;
+                        bestScale = scale;
+                    }
+                }
+            }
+        }
+        return bestMatches >= 7 ? new double[]{bestOffset, bestScale} : null;
+    }
+
+    /** Median spacing between neighboring holes along the rows. */
+    private static double columnPitch(List<List<Double>> rowUs, double fallback) {
+        List<Double> gaps = new ArrayList<>();
+        for (List<Double> us : rowUs) {
+            List<Double> sorted = new ArrayList<>(us);
+            Collections.sort(sorted);
+            for (int i = 1; i < sorted.size(); i++) {
+                double gap = sorted.get(i) - sorted.get(i - 1);
+                if (gap > fallback * .6 && gap < fallback * 1.6) gaps.add(gap);
+            }
+        }
+        if (gaps.isEmpty()) return fallback;
+        Collections.sort(gaps);
+        return gaps.get(gaps.size() / 2);
+    }
+
+    private static double circularPhase(List<double[]> points, double period) {
+        double s = 0, c = 0;
+        for (double[] p : points) {
+            double angle = 2 * Math.PI * p[0] / period;
+            s += Math.sin(angle);
+            c += Math.cos(angle);
+        }
+        double phase = Math.atan2(s, c) / (2 * Math.PI) * period;
+        return phase < 0 ? phase + period : phase;
+    }
+
+    /** Longest stretch of columns with enough holes, allowing single-column gaps. */
+    private static int[] longestRun(int[] counts) {
+        int bestStart = 0, bestEnd = -1, start = -1, lastGood = -1;
+        for (int i = 0; i <= counts.length; i++) {
+            boolean good = i < counts.length && counts[i] >= MIN_COLUMN_HOLES;
+            if (good) {
+                if (start < 0 || i - lastGood > 2) start = i;
+                lastGood = i;
+                if (lastGood - start > bestEnd - bestStart) { bestStart = start; bestEnd = lastGood; }
+            }
+        }
+        return new int[]{bestStart, bestEnd};
+    }
+
+    private static double medianNeighborDistance(double[][] points) {
+        List<Double> nearest = new ArrayList<>();
+        for (int i = 0; i < points.length; i++) {
+            double best = Double.MAX_VALUE;
+            for (int j = 0; j < points.length; j++) {
+                if (i == j) continue;
+                best = Math.min(best, Math.hypot(points[i][0] - points[j][0], points[i][1] - points[j][1]));
+            }
+            if (best < Double.MAX_VALUE) nearest.add(best);
+        }
+        if (nearest.isEmpty()) return -1;
+        Collections.sort(nearest);
+        return nearest.get(nearest.size() / 2);
+    }
+
+    // ---- 3x3 homographies, row-major ----
+
+    /** Homography from normalized frame to the unit square spanned by the quad. */
+    private static double[] squareToQuadInverse(float[] q) {
+        double[][] a = new double[8][9];
+        double[] sx = {0, 1, 1, 0}, sy = {0, 0, 1, 1};
+        for (int i = 0; i < 4; i++) {
+            double x = q[i * 2], y = q[i * 2 + 1], u = sx[i], v = sy[i];
+            a[i * 2] = new double[]{x, y, 1, 0, 0, 0, -u * x, -u * y, u};
+            a[i * 2 + 1] = new double[]{0, 0, 0, x, y, 1, -v * x, -v * y, v};
+        }
+        for (int col = 0; col < 8; col++) {
+            int pivot = col;
+            for (int r = col + 1; r < 8; r++) if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
+            if (Math.abs(a[pivot][col]) < 1e-12) return null;
+            double[] swap = a[col]; a[col] = a[pivot]; a[pivot] = swap;
+            for (int r = 0; r < 8; r++) {
+                if (r == col) continue;
+                double f = a[r][col] / a[col][col];
+                for (int c = col; c < 9; c++) a[r][c] -= f * a[col][c];
+            }
+        }
+        double[] h = new double[9];
+        for (int r = 0; r < 8; r++) h[r] = a[r][8] / a[r][r];
+        h[8] = 1;
+        return h;
+    }
+
+    static float[] apply(double[] h, double x, double y) {
+        double w = h[6] * x + h[7] * y + h[8];
+        return new float[]{(float) ((h[0] * x + h[1] * y + h[2]) / w),
+                (float) ((h[3] * x + h[4] * y + h[5]) / w)};
+    }
+
+    private static double[] multiply(double[] a, double[] b) {
+        double[] out = new double[9];
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++)
+                for (int k = 0; k < 3; k++) out[r * 3 + c] += a[r * 3 + k] * b[k * 3 + c];
+        return out;
+    }
+
+    private static double[] invert(double[] m) {
+        double a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8];
+        double A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+        double det = a * A + b * B + c * C;
+        return new double[]{
+                A / det, -(b * i - c * h) / det, (b * f - c * e) / det,
+                B / det, (a * i - c * g) / det, -(a * f - c * d) / det,
+                C / det, -(a * h - b * g) / det, (a * e - b * d) / det};
+    }
+}

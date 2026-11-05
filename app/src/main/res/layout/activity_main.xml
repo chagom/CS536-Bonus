@@ -1,14 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout
+<ScrollView
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
     android:background="#F4F7FC"
+    android:fillViewport="true">
+
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
     android:paddingStart="20dp"
     android:paddingTop="52dp"
     android:paddingEnd="20dp"
-    android:paddingBottom="20dp">
+    android:paddingBottom="32dp">
 
     <TextView
         android:layout_width="match_parent"
@@ -17,6 +22,48 @@
         android:textColor="#172033"
         android:textSize="30sp"
         android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/sessionName"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="Assembly session"
+        android:textColor="#246BFD"
+        android:textSize="16sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/dashboardAddress"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:autoLink="web"
+        android:linksClickable="true"
+        android:text="Research dashboard starting…"
+        android:textColor="#667085"
+        android:textIsSelectable="true"
+        android:textSize="13sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="42dp"
+        android:gravity="end"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/voiceMuteButton"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:text="Mute" />
+
+        <Button
+            android:id="@+id/voiceRepeatButton"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:layout_marginStart="6dp"
+            android:text="Repeat" />
+    </LinearLayout>
 
     <TextView
         android:layout_width="match_parent"
@@ -104,6 +151,164 @@
             android:layout_height="match_parent"
             android:visibility="gone" />
 
+        <com.goeum.bonusglass.partb.BoardTrackingOverlayView
+            android:id="@+id/boardTrackingOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clickable="false"
+            android:focusable="false" />
+
     </FrameLayout>
 
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/captureEmptyBoardButton"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="2"
+            android:backgroundTint="#176B4D"
+            android:text="Capture empty board"
+            android:textColor="#FFFFFF" />
+
+        <Button
+            android:id="@+id/resetWireDetectionButton"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:text="Reset" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/calibrateGlassesButton"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="6dp"
+        android:text="Align glasses with the real board" />
+
+    <Button
+        android:id="@+id/boardOrientationButton"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="6dp"
+        android:text="Row A near me · column 1 on my left" />
+
+    <LinearLayout
+        android:id="@+id/calibrationPanel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:background="#FFF6D6"
+        android:orientation="vertical"
+        android:padding="12dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/calibrationInstruction"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textColor="#3D2E00"
+            android:textSize="16sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/calibrationOkButton"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="2"
+                android:backgroundTint="#176B4D"
+                android:text="OK · cross is on the board"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/calibrationCancelButton"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="Cancel" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/coverageSummary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:background="#E8F0FF"
+        android:padding="14dp"
+        android:text="Coverage · 0% verified"
+        android:textColor="#164A9E"
+        android:textSize="15sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/circuitGraphSummary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="#FFFFFF"
+        android:padding="14dp"
+        android:text="Circuit state"
+        android:textColor="#172033"
+        android:textSize="14sp" />
+
+    <TextView
+        android:id="@+id/assistantMessage"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="#EEF8F4"
+        android:padding="14dp"
+        android:text="Assistant · Waiting for board tracking."
+        android:textColor="#176B4D"
+        android:textSize="14sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <EditText
+            android:id="@+id/assistantInput"
+            android:layout_width="0dp"
+            android:layout_height="52dp"
+            android:layout_weight="1"
+            android:hint="Ask about the current circuit"
+            android:inputType="text"
+            android:singleLine="true"
+            android:textColor="#172033"
+            android:textColorHint="#87909F" />
+
+        <Button
+            android:id="@+id/assistantAskButton"
+            android:layout_width="wrap_content"
+            android:layout_height="52dp"
+            android:layout_marginStart="8dp"
+            android:backgroundTint="#246BFD"
+            android:text="Ask"
+            android:textColor="#FFFFFF" />
+
+        <Button
+            android:id="@+id/assistantMicButton"
+            android:layout_width="wrap_content"
+            android:layout_height="52dp"
+            android:layout_marginStart="6dp"
+            android:backgroundTint="#6B4FB3"
+            android:text="Mic"
+            android:textColor="#FFFFFF" />
+    </LinearLayout>
+
 </LinearLayout>
+</ScrollView>

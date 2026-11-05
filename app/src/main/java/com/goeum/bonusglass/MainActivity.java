@@ -1,11 +1,23 @@
 package com.goeum.bonusglass;
 
+import android.annotation.SuppressLint;
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.util.Log;
+import android.view.PixelCopy;
 import android.view.SurfaceView;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -26,6 +38,49 @@ import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
 
+import com.goeum.bonusglass.partb.BoardTrackingOverlayView;
+import com.goeum.bonusglass.agent.AssemblyAgent;
+import com.goeum.bonusglass.agent.BoardSnapshot;
+import com.goeum.bonusglass.agent.ScanTriggerPolicy;
+import com.goeum.bonusglass.partb.dashboard.ResearchDashboardServer;
+import com.goeum.bonusglass.partb.vision.BoardActivityMeter;
+import com.goeum.bonusglass.partb.calibration.DisplayCalibration;
+import com.goeum.bonusglass.partb.transport.GlassesDisplayClient;
+import com.goeum.bonusglass.partb.circuit.CircuitCatalog;
+import com.goeum.bonusglass.partb.circuit.CircuitDefinition;
+import com.goeum.bonusglass.partb.circuit.ComponentDefinition;
+import com.goeum.bonusglass.partb.circuit.ReferenceNet;
+import com.goeum.bonusglass.partb.circuit.TerminalDefinition;
+import com.goeum.bonusglass.partb.circuit.TerminalRef;
+import com.goeum.bonusglass.partb.model.BoardRegion;
+import com.goeum.bonusglass.partb.model.BoardTrackingResult;
+import com.goeum.bonusglass.partb.model.GuidanceDecision;
+import com.goeum.bonusglass.partb.model.WireDetectionResult;
+import com.goeum.bonusglass.partb.model.ResistorDetectionResult;
+import com.goeum.bonusglass.partb.session.AssemblySessionConfig;
+import com.goeum.bonusglass.partb.transport.GuidanceTransport;
+import com.goeum.bonusglass.partb.transport.HttpGuidanceTransport;
+import com.goeum.bonusglass.partb.vision.PlanarBreadboardTracker;
+import com.goeum.bonusglass.partb.vision.WireEndpointDetector;
+import com.goeum.bonusglass.partb.vision.ResistorLeadDetector;
+import com.goeum.bonusglass.partb.board.BreadboardLattice;
+import com.goeum.bonusglass.partb.observation.VisionObservation;
+import com.goeum.bonusglass.partb.vision.PowerLeadDetector;
+import com.goeum.bonusglass.partb.vision.JumperWireDetector;
+import com.goeum.bonusglass.ui.VoiceNarrator;
+
+import org.opencv.android.OpenCVLoader;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
 public class MainActivity extends AppCompatActivity {
     private volatile int connectionId = 0;
     private volatile HttpURLConnection connection;
@@ -35,32 +90,211 @@ public class MainActivity extends AppCompatActivity {
     private TextView status;
     private ImageView video;
     private TextView deviceName;
+    private TextView sessionName;
+    private TextView dashboardAddress;
     private TextureView videoTexture;
+    private BoardTrackingOverlayView boardTrackingOverlay;
+    private TextView coverageSummary;
+    private TextView circuitGraphSummary;
+    private TextView assistantMessage;
+    private EditText assistantInput;
+    private CircuitDefinition activeCircuit;
+    private volatile BoardTrackingResult latestTrackingResult;
+    private VoiceNarrator narrator;
+    private Button voiceMuteButton;
+    private volatile GuidanceTransport guidanceTransport;
+    private volatile BoardTrackingResult.State narratedTrackingState;
+    private BoardTrackingResult.State pendingTrackingState;
+    private long pendingTrackingSinceMs;
+    private long lastTrackingAnnouncementMs;
+    private static final long MIN_TRACKING_ANNOUNCEMENT_GAP_MS = 6000L;
+    private SpeechRecognizer speechRecognizer;
+    private Intent speechIntent;
+    private Button assistantMicButton;
+    private final WireEndpointDetector wireDetector = new WireEndpointDetector();
+    private final ResistorLeadDetector resistorDetector = new ResistorLeadDetector();
+    // Hole names (A-J, 1..30) follow the wearer's view; the board may lie either way round.
+    private static final int BOARD_COLUMNS = 30;
+    private static final String BOARD_PREFS = "board_layout";
+    private static final String[] LANDMARK_HOLES = {"A1", "A30", "J1", "J30"};
+    private volatile int videoRotation;
+    private volatile boolean boardTurnedAround;
+    private volatile BreadboardLattice latestLattice;
+    private final PowerLeadDetector powerDetector = new PowerLeadDetector();
+    private final JumperWireDetector jumperDetector = new JumperWireDetector();
+    private volatile List<JumperWireDetector.Jumper> latestJumpers = new ArrayList<>();
+    // Parts already spoken about this session; later sightings only tick the checklist.
+    private final java.util.Set<String> announcedParts = new java.util.HashSet<>();
+    private int announcedJumperCount;
+    private volatile PowerLeadDetector.Result latestPower;
+    private final com.goeum.bonusglass.partb.board.BreadboardDefinition boardDefinition =
+            BreadboardLattice.definition(BOARD_COLUMNS);
+    private Button boardOrientationButton;
+    private final AtomicBoolean baselineCaptureRequested = new AtomicBoolean();
+    private volatile WireDetectionResult latestWireDetection;
+    private volatile ResistorDetectionResult latestResistorDetection;
+    private String lastNarratedWire = "";
     private volatile H264Decoder h264Decoder;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean trackingFramePending = new AtomicBoolean();
+    private final PlanarBreadboardTracker boardTracker = new PlanarBreadboardTracker(
+            new BoardRegion(.18f, .24f, .58f, .58f));
+    private volatile HandlerThread trackingThread;
+    private volatile Handler trackingHandler;
+    private volatile int trackingGeneration;
+    private boolean visionAvailable;
+    private volatile double latestStreamFps;
+    private ResearchDashboardServer dashboardServer;
+    private static final long TRACKING_SAMPLE_INTERVAL_MS = 250L;
+    private volatile AssemblyAgent agent;
+    private final ScanTriggerPolicy scanTriggers = new ScanTriggerPolicy();
+    private final BoardActivityMeter activityMeter = new BoardActivityMeter();
+    private final AtomicReference<CompletableFuture<BoardSnapshot>> pendingScan =
+            new AtomicReference<>();
+    private static final long AGENT_SCAN_TIMEOUT_MS = 4000L;
+    private static final int AGENT_IMAGE_WIDTH = 800;
+    private static final int AGENT_IMAGE_HEIGHT = 500;
+    // A board crop from a 12 MP still holds roughly this much real detail.
+    private static final int AGENT_STILL_WIDTH = 1200;
+    private static final int AGENT_STILL_HEIGHT = 900;
+    private static final int SNAPSHOT_PORT = 8082;
+    private volatile String snapshotUrl;
+
+    // Registration of the see-through display with the real board (one homography per eye).
+    private static final String CALIBRATION_PREFS = "glasses_calibration";
+    private static final String[] EYES = {"left_v2", "right_v2"};
+    private static final String[] EYE_NAMES = {"left", "right"};
+    // Width / height of the unrotated video frame and of one eye's drawing area on the X3 Pro
+    // (640 x 399 px below the status strip).
+    private static final float CAMERA_ASPECT = 1280f / 960f;
+    private static final float EYE_DISPLAY_ASPECT = 640f / 399f;
+    private static final long CALIBRATION_SAMPLE_WINDOW_MS = 600L;
+    private volatile GlassesDisplayClient glassesDisplay;
+    private final DisplayCalibration[] eyeCalibrations = new DisplayCalibration[2];
+    private final java.util.ArrayDeque<float[]> recentBoardCenters = new java.util.ArrayDeque<>();
+    private View calibrationPanel;
+    private TextView calibrationInstruction;
+    private volatile int calibrationEye = -1;
+    private int calibrationTarget;
+    private final List<float[]> calibrationCamera = new ArrayList<>();
+    private final List<float[]> calibrationDisplay = new ArrayList<>();
+    private volatile boolean boardOverlayShown;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        visionAvailable = OpenCVLoader.initLocal();
+        Log.i("BoardTracker", "OpenCV initialized=" + visionAvailable);
+        narrator = new VoiceNarrator(this);
         setContentView(R.layout.activity_main);
 
         endpoint = findViewById(R.id.endpoint);
         status = findViewById(R.id.status);
         video = findViewById(R.id.video);
         videoTexture = findViewById(R.id.videoTexture);
+        boardTrackingOverlay = findViewById(R.id.boardTrackingOverlay);
+        coverageSummary = findViewById(R.id.coverageSummary);
+        circuitGraphSummary = findViewById(R.id.circuitGraphSummary);
+        assistantMessage = findViewById(R.id.assistantMessage);
+        assistantInput = findViewById(R.id.assistantInput);
+        assistantMicButton = findViewById(R.id.assistantMicButton);
+        voiceMuteButton = findViewById(R.id.voiceMuteButton);
+        Button voiceRepeatButton = findViewById(R.id.voiceRepeatButton);
+        Button captureEmptyBoardButton = findViewById(R.id.captureEmptyBoardButton);
+        Button resetWireDetectionButton = findViewById(R.id.resetWireDetectionButton);
+        calibrationPanel = findViewById(R.id.calibrationPanel);
+        calibrationInstruction = findViewById(R.id.calibrationInstruction);
+        findViewById(R.id.calibrateGlassesButton).setOnClickListener(view -> startCalibration());
+        if (visionAvailable && resistorDetector.loadBaseline(getFilesDir(), BOARD_COLUMNS)) {
+            Log.i("ResistorDetector", "Loaded saved empty-board baseline");
+        }
+        boardOrientationButton = findViewById(R.id.boardOrientationButton);
+        boardTurnedAround = getSharedPreferences(BOARD_PREFS, MODE_PRIVATE)
+                .getBoolean("turned_around", false);
+        updateBoardOrientationLabel();
+        boardOrientationButton.setOnClickListener(view -> {
+            boardTurnedAround = !boardTurnedAround;
+            getSharedPreferences(BOARD_PREFS, MODE_PRIVATE).edit()
+                    .putBoolean("turned_around", boardTurnedAround).apply();
+            updateBoardOrientationLabel();
+            // Hole names change, so earlier answers no longer apply.
+            resistorDetector.reset();
+            latestResistorDetection = null;
+            boardTrackingOverlay.setResistorDetection(null);
+            powerDetector.reset();
+            latestPower = null;
+            jumperDetector.reset();
+            latestJumpers = new ArrayList<>();
+        });
+        findViewById(R.id.calibrationOkButton).setOnClickListener(view -> confirmCalibrationPoint());
+        findViewById(R.id.calibrationCancelButton).setOnClickListener(view -> finishCalibration(false));
+        loadCalibration();
         deviceName = findViewById(R.id.deviceName);
+        sessionName = findViewById(R.id.sessionName);
+        dashboardAddress = findViewById(R.id.dashboardAddress);
+
+        AssemblySessionConfig sessionConfig = AssemblySessionConfig.from(getIntent());
+        CircuitDefinition circuit = sessionConfig == null
+                ? null : CircuitCatalog.find(sessionConfig.circuitId);
+        if (circuit == null) {
+            finish();
+            return;
+        }
+        activeCircuit = circuit;
+        showUnobservedCircuit(circuit);
+        createAgent(circuit);
+        sessionName.setText(circuit.name + " · "
+                + (AssemblySessionConfig.MODE_DEMO.equals(sessionConfig.inputMode)
+                ? "Demo mode" : "X3 Pro"));
+        startDashboard();
 
 
         Button connectButton = findViewById(R.id.connectButton);
         Button disconnectButton = findViewById(R.id.disconnectButton);
+        Button assistantAskButton = findViewById(R.id.assistantAskButton);
 
         String savedEndpoint = getPreferences(0).getString("endpoint", "http://127.0.0.1:8080/frames");
         endpoint.setText(savedEndpoint);
+
+        if (AssemblySessionConfig.MODE_DEMO.equals(sessionConfig.inputMode)) {
+            status.setText("Demo mode · Setup complete · No video input connected");
+        }
 
         connectButton.setOnClickListener(view->connect());
         disconnectButton.setOnClickListener(view -> {
             disconnect();
             status.setText("Disconnected");
         });
+        assistantAskButton.setOnClickListener(view -> answerCircuitQuestion());
+        assistantMicButton.setOnClickListener(view -> startVoiceQuestion());
+        configureSpeechRecognition();
+        voiceMuteButton.setOnClickListener(view -> {
+            narrator.toggleMuted();
+            updateVoiceMuteLabel();
+        });
+        voiceRepeatButton.setOnClickListener(view -> narrator.repeat());
+        captureEmptyBoardButton.setOnClickListener(view -> {
+            baselineCaptureRequested.set(true);
+            assistantMessage.setText("Assistant · Hold the empty board steady while I capture it.");
+        });
+        resetWireDetectionButton.setOnClickListener(view -> {
+            wireDetector.reset();
+            resistorDetector.reset();
+            latestWireDetection = null;
+            latestResistorDetection = null;
+            lastNarratedWire = "";
+            // Reset starts a new round: parts may be announced again.
+            announcedParts.clear();
+            announcedJumperCount = 0;
+            boardTrackingOverlay.setWireDetection(null);
+            boardTrackingOverlay.setResistorDetection(null);
+            showUnobservedCircuit(activeCircuit);
+            assistantMessage.setText("Assistant · Empty-board baseline cleared.");
+            updateDashboard();
+        });
+        updateVoiceMuteLabel();
+        narrator.speak("assembly-open-" + circuit.id,
+                "Place the entire breadboard in view. Keep the power disconnected while assembling.");
     }
 
     @Override
@@ -86,6 +320,17 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         getPreferences(0).edit().putString("endpoint", address).apply();
+        snapshotUrl = url.getProtocol() + "://" + url.getHost() + ":" + SNAPSHOT_PORT + "/snapshot";
+        GlassesDisplayClient oldDisplay = glassesDisplay;
+        if (oldDisplay != null) oldDisplay.shutdown();
+        glassesDisplay = new GlassesDisplayClient(url.getHost(), SNAPSHOT_PORT);
+        if (eyeCalibrations[0] != null) glassesDisplay.setSeeThrough(true);
+        try {
+            guidanceTransport = new HttpGuidanceTransport(url);
+        } catch (Exception error) {
+            guidanceTransport = null;
+            Log.w("AgentGuidance", "Unable to configure glasses guidance", error);
+        }
 
         final int session = connectionId;
         status.setText("Connecting...");
@@ -209,6 +454,7 @@ public class MainActivity extends AppCompatActivity {
 
     }
 
+    @SuppressLint("ThreadConstraint")
     private void connectH264(URL url, int session) {
         new Thread(() -> {
             HttpURLConnection c = null;
@@ -255,6 +501,7 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 videoTexture.getSurfaceTexture().setDefaultBufferSize(width, height);
+                videoRotation = rotation;
                 configureVideoTransform(width, height, rotation);
 
                 decoderSurface = new Surface(videoTexture.getSurfaceTexture());
@@ -268,6 +515,8 @@ public class MainActivity extends AppCompatActivity {
 
                     h264Decoder = decoder;
                 }
+
+                startBoardTracking(session, decoderSurface, width, height);
 
                 final String connectedName = reportedName;
                 runOnUiThread(() -> {
@@ -304,6 +553,7 @@ public class MainActivity extends AppCompatActivity {
                             long now = System.nanoTime();
                             final long displayedCount = count;
                             final double fps = fpsWindowFrames * 1_000_000_000.0 / (now - fpsWindowStarted);
+                            latestStreamFps = fps;
 
                             fpsWindowFrames = 0;
                             fpsWindowStarted = now;
@@ -335,6 +585,9 @@ public class MainActivity extends AppCompatActivity {
                     }
                 });
             } finally {
+                if (connectionId == session) {
+                    stopBoardTracking();
+                }
                 if (decoder != null) {
                     decoder.close();
                     if (decoderSurface != null) {
@@ -371,6 +624,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void disconnect() {
         connectionId++;
+        latestStreamFps = 0;
+        guidanceTransport = null;
+        stopBoardTracking();
 
         HttpURLConnection old = connection;
         connection = null;
@@ -389,6 +645,848 @@ public class MainActivity extends AppCompatActivity {
         video.setVisibility(View.VISIBLE);
 
         deviceName.setText("No glasses connected");
+    }
+
+    private void startBoardTracking(int session, Surface surface, int width, int height) {
+        stopBoardTracking();
+        if (!visionAvailable) {
+            Log.e("BoardTracker", "Tracking disabled because OpenCV failed to initialize");
+            return;
+        }
+        boardTracker.reset();
+        int generation = ++trackingGeneration;
+        HandlerThread thread = new HandlerThread("board-tracking");
+        thread.start();
+        trackingThread = thread;
+        trackingHandler = new Handler(thread.getLooper());
+        scheduleTrackingSample(session, generation, surface, width, height, 0L);
+    }
+
+    private void scheduleTrackingSample(int session, int generation, Surface surface,
+                                        int width, int height, long delayMs) {
+        mainHandler.postDelayed(() -> {
+            if (connectionId != session || generation != trackingGeneration
+                    || !surface.isValid()) return;
+            Handler worker = trackingHandler;
+            if (worker == null) return;
+            if (!trackingFramePending.compareAndSet(false, true)) {
+                scheduleTrackingSample(session, generation, surface, width, height,
+                        TRACKING_SAMPLE_INTERVAL_MS);
+                return;
+            }
+
+            Bitmap sample = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            try {
+                PixelCopy.request(surface, sample, copyResult -> {
+                    if (copyResult == PixelCopy.SUCCESS && connectionId == session
+                            && generation == trackingGeneration) {
+                        BoardTrackingResult result = boardTracker.analyze(sample);
+                        boolean baselineCaptured = false;
+                        WireDetectionResult wireResult = null;
+                        ResistorDetectionResult resistorResult = null;
+                        BreadboardLattice lattice = result.hasReliablePose() && result.holeCenters != null
+                                ? BreadboardLattice.fit(result.holeCenters, result.boardCorners,
+                                BOARD_COLUMNS, videoRotation, boardTurnedAround, latestLattice) : null;
+                        latestLattice = lattice;
+                        boolean partsOnBoard = resistorDetector.sawBodyLastFrame()
+                                || !latestJumpers.isEmpty();
+                        if (result.hasReliablePose() && partsOnBoard
+                                && baselineCaptureRequested.getAndSet(false)) {
+                            // An "empty" photo with parts on it would hide those parts later.
+                            Log.i("ResistorDetector", "Empty-board baseline refused: parts on the board");
+                            runOnUiThread(() -> {
+                                assistantMessage.setText("Assistant · The board isn't empty yet. Remove "
+                                        + "the resistor and wires, then tap Capture empty board again.");
+                                narrator.speak("baseline-refused-" + System.nanoTime(),
+                                        "The board isn't empty yet. Remove the parts and try again.", true);
+                            });
+                        } else if (result.hasReliablePose() && baselineCaptureRequested.getAndSet(false)) {
+                            baselineCaptured = wireDetector.captureBaseline(sample, result);
+                            boolean resistorBaseline = resistorDetector.captureBaseline(sample, lattice)
+                                    && resistorDetector.saveBaseline(getFilesDir());
+                            Log.i("ResistorDetector", "Empty-board baseline " + (resistorBaseline
+                                    ? "captured" : "not captured (hole grid not fitted)"));
+                        } else if (result.hasReliablePose() && wireDetector.hasBaseline()) {
+                            // The older baseline wire detector named holes by detection order
+                            // ("H2xx"); JumperWireDetector replaces it, so it no longer runs.
+                            wireResult = null;
+                        }
+                        if (result.hasReliablePose()) {
+                            java.util.Set<String> jumperEnds = new java.util.HashSet<>();
+                            for (JumperWireDetector.Jumper j : latestJumpers) {
+                                jumperEnds.add(j.holeA);
+                                jumperEnds.add(j.holeB);
+                            }
+                            resistorResult = resistorDetector.detect(sample, lattice, jumperEnds);
+                            Log.i("ResistorDetector", resistorResult.detected
+                                    ? resistorResult.terminalA + "-" + resistorResult.terminalB
+                                    + " " + resistorResult.detail : resistorResult.detail);
+                            PowerLeadDetector.Result power = powerDetector.detect(sample, lattice);
+                            latestPower = power;
+                            Log.i("PowerDetector", power.summary() + " | " + power.detail);
+                            ResistorDetectionResult knownResistor = resistorResult.detected
+                                    ? resistorResult : null;
+                            List<JumperWireDetector.Jumper> jumpers = jumperDetector.detect(sample,
+                                    lattice, knownResistor == null ? null : knownResistor.imageEndpoints);
+                            latestJumpers = jumpers;
+                            Log.i("JumperDetector", jumpers.size() + " confirmed | "
+                                    + jumperDetector.lastDetail());
+                        }
+                        handleScanTriggers(sample, result, wireResult);
+                        updateGlassesOverlay(result);
+                        dumpTrackingFrameIfRequested(sample, result);
+                        final boolean capturedForUi = baselineCaptured;
+                        final WireDetectionResult wireForUi = wireResult;
+                        final ResistorDetectionResult resistorForUi = resistorResult;
+                        Log.i("BoardTracker", result.state + " confidence="
+                                + String.format(java.util.Locale.US, "%.2f", result.confidence)
+                                + " latencyMs=" + result.processingTimeMs
+                                + " " + result.detail);
+                        runOnUiThread(() -> {
+                            if (connectionId == session && generation == trackingGeneration) {
+                                latestTrackingResult = result;
+                                boardTrackingOverlay.setTrackingResult(result);
+                                boardTrackingOverlay.setLandmarks(landmarks(lattice), LANDMARK_HOLES);
+                                updateAssistantForTracking(result);
+                                if (capturedForUi) {
+                                    latestWireDetection = null;
+                                    boardTrackingOverlay.setWireDetection(null);
+                                    assistantMessage.setText("Assistant · Empty board captured. "
+                                            + "Insert one colored wire.");
+                                    narrator.speak("empty-board-captured",
+                                            "Empty board captured. Insert one colored wire.");
+                                } else if (wireForUi != null) {
+                                    updateObservedWire(wireForUi);
+                                }
+                                if (resistorForUi != null) {
+                                    updateObservedResistor(resistorForUi);
+                                }
+                                if (result.hasReliablePose()) {
+                                    updateCircuitProgress();
+                                }
+                                updateDashboard();
+                            }
+                        });
+                    } else if (copyResult != PixelCopy.SUCCESS) {
+                        Log.w("BoardTracker", "PixelCopy failed: " + copyResult);
+                    }
+                    sample.recycle();
+                    if (generation == trackingGeneration) {
+                        trackingFramePending.set(false);
+                    }
+                    scheduleTrackingSample(session, generation, surface, width, height,
+                            TRACKING_SAMPLE_INTERVAL_MS);
+                }, worker);
+            } catch (RuntimeException error) {
+                sample.recycle();
+                trackingFramePending.set(false);
+                Log.w("BoardTracker", "Unable to sample decoder surface", error);
+                scheduleTrackingSample(session, generation, surface, width, height,
+                        TRACKING_SAMPLE_INTERVAL_MS);
+            }
+        }, delayMs);
+    }
+
+    private void stopBoardTracking() {
+        trackingGeneration++;
+        scanTriggers.reset();
+        activityMeter.reset();
+        CompletableFuture<BoardSnapshot> waiting = pendingScan.getAndSet(null);
+        if (waiting != null) waiting.complete(BoardSnapshot.unavailable("agent_request",
+                "the glasses video is disconnected"));
+        trackingFramePending.set(false);
+        boardTracker.reset();
+        latestTrackingResult = null;
+        HandlerThread oldThread = trackingThread;
+        trackingThread = null;
+        trackingHandler = null;
+        if (oldThread != null) oldThread.quitSafely();
+        if (boardTrackingOverlay != null) {
+            mainHandler.post(boardTrackingOverlay::clearTracking);
+        }
+    }
+
+    private void showUnobservedCircuit(CircuitDefinition circuit) {
+        coverageSummary.setText("Coverage · 0% verified · 0 correct · 0 incorrect · "
+                + circuit.requiredConnectionCount + " unknown");
+        StringBuilder graph = new StringBuilder("Current circuit graph\n");
+        for (com.goeum.bonusglass.partb.circuit.ReferenceNet net : circuit.referenceNets) {
+            graph.append("○ ").append(net.label).append(" · UNKNOWN\n");
+        }
+        graph.append("Vision has not assigned any wire endpoints to holes yet.");
+        circuitGraphSummary.setText(graph.toString());
+        updateDashboard();
+    }
+
+    private void updateObservedWire(WireDetectionResult wire) {
+        latestWireDetection = wire;
+        boardTrackingOverlay.setWireDetection(wire.detected ? wire : null);
+        if (!wire.detected) return;
+        coverageSummary.setText("Coverage · 0% electrically verified · 1 physical wire · "
+                + activeCircuit.requiredConnectionCount + " logical connections unknown");
+        circuitGraphSummary.setText("Observed physical graph\n● " + wire.endpointA + " ↔ "
+                + wire.endpointB + " · confidence "
+                + String.format(Locale.US, "%.2f", wire.confidence)
+                + "\nLogical net assignment remains UNKNOWN until component terminals are calibrated.");
+        String key = wire.endpointA + "-" + wire.endpointB;
+        if (!key.equals(lastNarratedWire)) {
+            lastNarratedWire = key;
+            String message = "I detected a wire between " + wire.endpointA + " and "
+                    + wire.endpointB + ". The logical circuit connection is not calibrated yet.";
+            narrator.speak("wire-" + key, message);
+            sendAgentGuidance(2, "Wire " + wire.endpointA + " to " + wire.endpointB);
+        }
+        updateDashboard();
+    }
+
+    /**
+     * Evaluates what the camera currently sees (resistor, supply wires) against the circuit
+     * and shows the progress. Jumper wires and LEDs are not recognized yet, so connections
+     * that depend on them stay UNKNOWN or MISSING rather than being guessed.
+     */
+    private void updateCircuitProgress() {
+        VisionObservation.Seen seen = new VisionObservation.Seen();
+        ResistorDetectionResult resistor = latestResistorDetection;
+        if (resistor != null && resistor.detected) {
+            seen.resistorHoles = new String[]{resistor.terminalA, resistor.terminalB};
+        }
+        PowerLeadDetector.Result power = latestPower;
+        if (power != null && power.positive != null) seen.positiveRailHole = power.positive.railHole;
+        if (power != null && power.ground != null) seen.groundRailHole = power.ground.railHole;
+        List<JumperWireDetector.Jumper> jumpers = latestJumpers;
+        for (JumperWireDetector.Jumper j : jumpers) seen.jumpers.add(new String[]{j.holeA, j.holeB});
+        boardTrackingOverlay.setPowerLeads(power);
+        boardTrackingOverlay.setJumpers(jumpers);
+        VisionObservation.Outcome outcome;
+        try {
+            outcome = VisionObservation.evaluate(activeCircuit, boardDefinition, seen);
+        } catch (IllegalArgumentException error) {
+            Log.w("CircuitProgress", "Observation outside the board definition", error);
+            return;
+        }
+        com.goeum.bonusglass.partb.evaluation.CircuitEvaluation e = outcome.evaluation;
+        coverageSummary.setText(String.format(Locale.US,
+                "Coverage · %.0f%% · %d done · %d missing · %d unknown · %d incorrect",
+                e.coverage * 100, e.satisfied.size(), e.missing.size(), e.unknown.size(),
+                e.incorrect.size()));
+        // Checklist of parts: found parts are ticked, and spoken about only once (below).
+        StringBuilder text = new StringBuilder("Parts on the board\n");
+        text.append(check(seen.resistorHoles != null)).append("Resistor")
+                .append(seen.resistorHoles == null ? "" : " · " + seen.resistorHoles[0] + "–"
+                        + seen.resistorHoles[1]).append('\n');
+        text.append(check(false)).append("LED").append('\n');
+        text.append(check(seen.positiveRailHole != null)).append("Red +5V wire")
+                .append(seen.positiveRailHole == null ? "" : " · rail " + seen.positiveRailHole.split(":")[0])
+                .append('\n');
+        text.append(check(seen.groundRailHole != null)).append("Black GND wire")
+                .append(seen.groundRailHole == null ? "" : " · rail " + seen.groundRailHole.split(":")[0])
+                .append('\n');
+        if (jumpers.isEmpty()) {
+            text.append(check(false)).append("Jumper wires").append('\n');
+        }
+        for (JumperWireDetector.Jumper j : jumpers) {
+            text.append(check(true)).append(capitalize(j.color)).append(" wire · ").append(j.holeA)
+                    .append("–").append(j.holeB).append('\n');
+        }
+        text.append("\nConnections\n");
+        for (com.goeum.bonusglass.partb.circuit.ReferenceNet net : activeCircuit.referenceNets) {
+            String state = "UNKNOWN";
+            for (com.goeum.bonusglass.partb.circuit.ElectricalConstraint c : e.satisfied)
+                if (c.terminals.equals(net.terminals)) state = "DONE";
+            for (com.goeum.bonusglass.partb.circuit.ElectricalConstraint c : e.missing)
+                if (c.terminals.equals(net.terminals)) state = "NOT YET";
+            text.append(state.equals("DONE") ? "✓ " : "○ ").append(net.label).append(" · ")
+                    .append(state).append('\n');
+        }
+        circuitGraphSummary.setText(text.toString().trim());
+
+        // Speak about each part once per session. Positions settle and flicker by a hole now
+        // and then; that only updates the checklist, it is never re-announced.
+        if (jumpers.size() > announcedJumperCount) {
+            announcedJumperCount = jumpers.size();
+            JumperWireDetector.Jumper j = jumpers.get(jumpers.size() - 1);
+            narrator.speak("jumper-" + announcedJumperCount, "I see a " + j.color + " wire from "
+                    + j.holeA + " to " + j.holeB + ".");
+        }
+        if (seen.positiveRailHole != null && announcedParts.add("power+")) {
+            narrator.speak("power-positive", "Red supply wire found on rail "
+                    + seen.positiveRailHole.split(":")[0] + ".");
+        }
+        if (seen.groundRailHole != null && announcedParts.add("power-")) {
+            narrator.speak("power-ground", "Black ground wire found on rail "
+                    + seen.groundRailHole.split(":")[0] + ".");
+        }
+    }
+
+    private static String check(boolean done) {
+        return done ? "☑ " : "☐ ";
+    }
+
+    private static String capitalize(String word) {
+        return word.isEmpty() ? word : Character.toUpperCase(word.charAt(0)) + word.substring(1);
+    }
+
+    private void updateObservedResistor(ResistorDetectionResult resistor) {
+        latestResistorDetection = resistor;
+        boardTrackingOverlay.setResistorDetection(resistor.detected ? resistor : null);
+        if (!resistor.detected) return;
+        if (announcedParts.add("resistor")) {
+            narrator.speak("resistor-found", "I found the resistor, in " + resistor.terminalA
+                    + " and " + resistor.terminalB + ".");
+            sendAgentGuidance(1, "Resistor " + resistor.terminalA + "–" + resistor.terminalB);
+        }
+    }
+
+    private void updateAssistantForTracking(BoardTrackingResult result) {
+        // Tracking flickers between states at the sampling rate, so only announce a state once
+        // it has held for a while, and leave a gap so one sentence is not cut off by the next.
+        // A covered board (hands at work) still counts as tracked: don't ask to show it.
+        BoardTrackingResult.State state = result.state == BoardTrackingResult.State.DETECTED
+                || result.poseHeld ? BoardTrackingResult.State.TRACKING : result.state;
+        long now = SystemClock.elapsedRealtime();
+        if (state != pendingTrackingState) {
+            pendingTrackingState = state;
+            pendingTrackingSinceMs = now;
+        }
+        if (state == narratedTrackingState
+                || now - pendingTrackingSinceMs < trackingSettleMs(state)
+                || now - lastTrackingAnnouncementMs < MIN_TRACKING_ANNOUNCEMENT_GAP_MS) {
+            return;
+        }
+        narratedTrackingState = state;
+        lastTrackingAnnouncementMs = now;
+
+        if (state == BoardTrackingResult.State.TRACKING) {
+            assistantMessage.setText("Assistant · Board tracked. Electrical connections remain "
+                    + "UNKNOWN until wire endpoints are recognized.");
+            String message = "I can see the breadboard. You may begin assembling the circuit "
+                    + "in any valid order.";
+            if (agent == null) {
+                narrator.speak("board-tracked", message);
+                sendAgentGuidance(2, message);
+            }
+        } else if (state == BoardTrackingResult.State.LOW_CONFIDENCE) {
+            assistantMessage.setText("Assistant · Keep the board fully visible and reduce motion.");
+            narrator.speak("board-low-confidence",
+                    "Please keep the breadboard fully visible and reduce movement.");
+            sendAgentGuidance(1, "Hold the board steady");
+        } else {
+            assistantMessage.setText("Assistant · I lost the board. Bring it back into view.");
+            narrator.speak("board-lost", "I lost the breadboard. Please bring it back into view.");
+            sendAgentGuidance(3, "Breadboard not visible");
+        }
+    }
+
+    private static long trackingSettleMs(BoardTrackingResult.State state) {
+        switch (state) {
+            case TRACKING: return 1000L;
+            case LOW_CONFIDENCE: return 2500L;
+            default: return 3000L;
+        }
+    }
+
+    private void answerCircuitQuestion() {
+        String question = assistantInput.getText().toString().trim();
+        if (question.isEmpty()) return;
+        AssemblyAgent currentAgent = agent;
+        if (currentAgent != null) {
+            assistantMessage.setText("Assistant · Let me look at your board…");
+            assistantInput.setText("");
+            currentAgent.ask(question);
+            return;
+        }
+        BoardTrackingResult tracking = latestTrackingResult;
+        if (tracking == null || !tracking.hasReliablePose()) {
+            String answer = "I cannot evaluate the circuit because the board is not tracked reliably.";
+            assistantMessage.setText("Assistant · " + answer);
+            narrator.speak("answer-" + System.nanoTime(), answer, true);
+        } else {
+            String answer = "The board is tracked, but all "
+                    + activeCircuit.requiredConnectionCount + " required electrical connections "
+                    + "are still unknown. I will not guess until wire endpoints are recognized.";
+            assistantMessage.setText("Assistant · " + answer);
+            narrator.speak("answer-" + System.nanoTime(), answer, true);
+        }
+        assistantInput.setText("");
+    }
+
+    /**
+     * Debug aid: `adb shell touch /sdcard/Android/data/com.goeum.bonusglass/files/dump_frame`
+     * saves the next analyzed frame (as the tracker sees it) to tracking_frame.png next to it.
+     */
+    private void dumpTrackingFrameIfRequested(Bitmap sample, BoardTrackingResult result) {
+        java.io.File dir = getExternalFilesDir(null);
+        if (dir == null) return;
+        java.io.File request = new java.io.File(dir, "dump_frame");
+        if (!request.exists() || !request.delete()) return;
+        resistorDetector.dumpNextDetection(dir);
+        try (java.io.FileOutputStream out =
+                     new java.io.FileOutputStream(new java.io.File(dir, "tracking_frame.png"))) {
+            sample.compress(Bitmap.CompressFormat.PNG, 100, out);
+            Log.i("BoardTracker", "Dumped frame " + sample.getWidth() + "x" + sample.getHeight()
+                    + " | " + result.state + " " + result.detail
+                    + " | grid=" + java.util.Arrays.toString(result.boardCorners)
+                    + " | outline=" + java.util.Arrays.toString(result.outlineCorners));
+        } catch (java.io.IOException error) {
+            Log.w("BoardTracker", "Frame dump failed", error);
+        }
+    }
+
+    /** Runs on the tracking thread: remembers board centers and draws the outline in the glasses. */
+    private void updateGlassesOverlay(BoardTrackingResult result) {
+        long now = SystemClock.elapsedRealtime();
+        synchronized (recentBoardCenters) {
+            if (result.hasReliablePose()) {
+                float cx = 0, cy = 0;
+                for (int i = 0; i < 4; i++) {
+                    cx += result.boardCorners[i * 2] / 4f;
+                    cy += result.boardCorners[i * 2 + 1] / 4f;
+                }
+                recentBoardCenters.addLast(new float[]{now, cx, cy});
+            }
+            while (!recentBoardCenters.isEmpty()
+                    && now - recentBoardCenters.peekFirst()[0] > CALIBRATION_SAMPLE_WINDOW_MS) {
+                recentBoardCenters.removeFirst();
+            }
+        }
+        GlassesDisplayClient display = glassesDisplay;
+        DisplayCalibration left = eyeCalibrations[0], right = eyeCalibrations[1];
+        if (display == null || left == null || right == null || calibrationEye >= 0) return;
+        if (result.hasDisplayPose()) {
+            float[] outline = result.outlineOrBoard();
+            display.showBoard(left.mapAll(outline), right.mapAll(outline));
+            boardOverlayShown = true;
+        } else if (boardOverlayShown) {
+            display.clearBoard();
+            boardOverlayShown = false;
+        }
+    }
+
+    private void loadCalibration() {
+        android.content.SharedPreferences prefs =
+                getSharedPreferences(CALIBRATION_PREFS, MODE_PRIVATE);
+        for (int eye = 0; eye < 2; eye++) {
+            eyeCalibrations[eye] = DisplayCalibration.parse(prefs.getString(EYES[eye], null));
+        }
+    }
+
+    private void startCalibration() {
+        if (glassesDisplay == null || latestTrackingResult == null) {
+            assistantMessage.setText("Assistant · Connect to the glasses video first.");
+            return;
+        }
+        calibrationEye = 0;
+        calibrationTarget = 0;
+        calibrationCamera.clear();
+        calibrationDisplay.clear();
+        glassesDisplay.clearBoard();
+        glassesDisplay.setSeeThrough(true);
+        calibrationPanel.setVisibility(View.VISIBLE);
+        narrator.speak("calibration-start", "Let's line up the glasses with your board. "
+                + "Close one eye as shown, put the yellow cross on the middle of the board, "
+                + "then press OK on the phone.", true);
+        showCalibrationTarget();
+    }
+
+    private void showCalibrationTarget() {
+        float[] target = DisplayCalibration.targets().get(calibrationTarget);
+        String eye = EYE_NAMES[calibrationEye];
+        glassesDisplay.showCross(eye, target[0], target[1]);
+        calibrationInstruction.setText(String.format(Locale.US,
+                "%s eye (%d/%d) · Close your %s eye. Keep the board still and move your head "
+                        + "until the yellow cross sits on the middle of the breadboard, then press OK.",
+                eye.toUpperCase(Locale.US), calibrationTarget + 1, DisplayCalibration.targets().size(),
+                calibrationEye == 0 ? "right" : "left"));
+    }
+
+    private void confirmCalibrationPoint() {
+        if (calibrationEye < 0) return;
+        float sumX = 0, sumY = 0;
+        int count = 0;
+        synchronized (recentBoardCenters) {
+            for (float[] center : recentBoardCenters) {
+                sumX += center[1];
+                sumY += center[2];
+                count++;
+            }
+        }
+        if (count < 2) {
+            calibrationInstruction.setText("I can't see the board right now. Keep it in view, "
+                    + "hold still for a moment, and press OK again.");
+            return;
+        }
+        calibrationCamera.add(new float[]{sumX / count, sumY / count});
+        calibrationDisplay.add(DisplayCalibration.targets().get(calibrationTarget));
+        calibrationTarget++;
+        if (calibrationTarget < DisplayCalibration.targets().size()) {
+            showCalibrationTarget();
+            return;
+        }
+
+        DisplayCalibration fitted = DisplayCalibration.fit(calibrationCamera, calibrationDisplay,
+                CAMERA_ASPECT, EYE_DISPLAY_ASPECT);
+        if (fitted == null) {
+            calibrationInstruction.setText("Those points did not fit. Let's redo this eye.");
+            calibrationTarget = 0;
+            calibrationCamera.clear();
+            calibrationDisplay.clear();
+            showCalibrationTarget();
+            return;
+        }
+        double error = fitted.rmsError(calibrationCamera, calibrationDisplay);
+        Log.i("GlassesCalibration", String.format(Locale.US, "%s eye rms=%.3f pairs=%s -> %s",
+                EYE_NAMES[calibrationEye], error, pointsText(calibrationCamera),
+                pointsText(calibrationDisplay)));
+        eyeCalibrations[calibrationEye] = fitted;
+        getSharedPreferences(CALIBRATION_PREFS, MODE_PRIVATE).edit()
+                .putString(EYES[calibrationEye], fitted.serialize()).apply();
+        calibrationEye++;
+        calibrationTarget = 0;
+        calibrationCamera.clear();
+        calibrationDisplay.clear();
+        if (calibrationEye < EYES.length) {
+            narrator.speak("calibration-next-eye", "Now the other eye.", true);
+            showCalibrationTarget();
+        } else {
+            finishCalibration(true);
+        }
+    }
+
+    private static String pointsText(List<float[]> points) {
+        StringBuilder text = new StringBuilder();
+        for (float[] p : points) text.append(String.format(Locale.US, "(%.3f,%.3f)", p[0], p[1]));
+        return text.toString();
+    }
+
+    private void finishCalibration(boolean completed) {
+        calibrationEye = -1;
+        calibrationPanel.setVisibility(View.GONE);
+        GlassesDisplayClient display = glassesDisplay;
+        if (display != null) display.hideCross();
+        if (completed) {
+            assistantMessage.setText("Assistant · Glasses aligned. The green outline should now "
+                    + "sit on the real board.");
+            narrator.speak("calibration-done", "Done. The green outline should now sit on your board.", true);
+        } else {
+            loadCalibration();
+            assistantMessage.setText("Assistant · Alignment cancelled.");
+        }
+    }
+
+    private void createAgent(CircuitDefinition circuit) {
+        agent = new AssemblyAgent(BuildConfig.AGENT_SERVER_URL, circuit, new AssemblyAgent.Host() {
+            @Override public BoardSnapshot scanBoard(String trigger) {
+                return requestAgentScan();
+            }
+            @Override public BoardSnapshot sharpen(BoardSnapshot snapshot) {
+                String url = snapshotUrl;
+                if (url == null) return snapshot;
+                BoardTrackingResult tracking = latestTrackingResult;
+                float[] videoCorners = tracking != null && tracking.hasReliablePose()
+                        ? tracking.outlineOrBoard() : null;
+                com.goeum.bonusglass.partb.vision.HighResBoardCapture.Result still =
+                        com.goeum.bonusglass.partb.vision.HighResBoardCapture.capture(
+                                url, videoCorners, AGENT_STILL_WIDTH, AGENT_STILL_HEIGHT);
+                return still == null ? snapshot : snapshot.withStillImage(still.jpeg);
+            }
+            @Override public void showOnGlasses(int level, String message) {
+                sendAgentGuidance(level, message);
+            }
+            @Override public void onProgress(AssemblyAgent.Progress progress) {
+                runOnUiThread(() -> showAgentProgress(progress));
+            }
+            @Override public void onReply(String text) {
+                runOnUiThread(() -> {
+                    assistantMessage.setText("Assistant · " + text);
+                    narrator.speak("agent-" + System.nanoTime(), text, true);
+                });
+            }
+            @Override public void onError(String message) {
+                runOnUiThread(() -> assistantMessage.setText("Assistant · " + message));
+            }
+            @Override public void onBusyChanged(boolean busy) { }
+        });
+    }
+
+    /** Called on the agent thread; waits for the tracking loop to capture the next frame. */
+    private BoardSnapshot requestAgentScan() {
+        CompletableFuture<BoardSnapshot> scan = new CompletableFuture<>();
+        CompletableFuture<BoardSnapshot> previous = pendingScan.getAndSet(scan);
+        if (previous != null) previous.complete(BoardSnapshot.unavailable("agent_request",
+                "superseded by a newer scan"));
+        try {
+            return scan.get(AGENT_SCAN_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception error) {
+            pendingScan.compareAndSet(scan, null);
+            return BoardSnapshot.unavailable("agent_request",
+                    "no video frame arrived; the glasses stream may be disconnected");
+        }
+    }
+
+    /** Runs on the tracking thread for every sample, while the sample bitmap is still valid. */
+    private void handleScanTriggers(Bitmap sample, BoardTrackingResult result,
+                                    WireDetectionResult wireResult) {
+        long now = SystemClock.elapsedRealtime();
+        float activity = activityMeter.update(sample, result);
+        String trigger = scanTriggers.onSample(result.hasReliablePose(), activity, now);
+        if (activity >= 0) {
+            Log.d("BoardActivity", String.format(Locale.US, "activity=%.1f floor=%.1f",
+                    activity, scanTriggers.noiseFloor()));
+        }
+        CompletableFuture<BoardSnapshot> requested = pendingScan.getAndSet(null);
+        if (trigger == null && requested == null) return;
+
+        BoardSnapshot snapshot = captureSnapshot(trigger != null ? trigger : "agent_request",
+                sample, result, wireResult);
+        if (requested != null) {
+            scanTriggers.noteScan(now);
+            requested.complete(snapshot);
+        }
+        if (trigger == null) return;
+        Log.i("ScanTrigger", trigger);
+        AssemblyAgent currentAgent = agent;
+        if (currentAgent != null) currentAgent.observe(snapshot, now);
+    }
+
+    private void updateBoardOrientationLabel() {
+        boardOrientationButton.setText(boardTurnedAround
+                ? "Board turned: row A far · column 1 on my right (tap to change)"
+                : "Row A near me · column 1 on my left (tap to change)");
+    }
+
+    private static float[] landmarks(BreadboardLattice lattice) {
+        if (lattice == null) return null;
+        float[] points = new float[LANDMARK_HOLES.length * 2];
+        for (int i = 0; i < LANDMARK_HOLES.length; i++) {
+            float[] p = lattice.framePoint(LANDMARK_HOLES[i]);
+            points[i * 2] = p[0];
+            points[i * 2 + 1] = p[1];
+        }
+        return points;
+    }
+
+    private BoardSnapshot captureSnapshot(String trigger, Bitmap sample, BoardTrackingResult result,
+                                          WireDetectionResult wireResult) {
+        boolean tracked = result.hasReliablePose();
+        WireDetectionResult wire = wireResult != null ? wireResult : latestWireDetection;
+        String wireSummary;
+        if (!wireDetector.hasBaseline()) {
+            wireSummary = "not running (no empty-board photo has been captured)";
+        } else if (wire == null || !wire.detected) {
+            wireSummary = "no wire detected" + (wire == null ? "" : " (" + wire.detail + ")");
+        } else {
+            wireSummary = String.format(Locale.US, "one wire between holes %s and %s "
+                    + "(confidence %.2f)", wire.endpointA, wire.endpointB, wire.confidence);
+        }
+        PowerLeadDetector.Result power = latestPower;
+        wireSummary += "; supply: " + (power == null ? "not checked" : power.summary());
+        List<JumperWireDetector.Jumper> jumpers = latestJumpers;
+        StringBuilder jumperText = new StringBuilder();
+        for (JumperWireDetector.Jumper j : jumpers) {
+            jumperText.append(jumperText.length() == 0 ? "" : ", ").append(j.color).append(' ')
+                    .append(j.holeA).append('-').append(j.holeB);
+        }
+        wireSummary += "; jumpers on the board: " + (jumpers.isEmpty() ? "none" : jumperText);
+        ResistorDetectionResult resistor = latestResistorDetection;
+        wireSummary += resistor != null && resistor.detected
+                ? String.format(Locale.US, "; resistor leads in %s and %s (confidence %.2f%s)",
+                resistor.terminalA, resistor.terminalB, resistor.confidence,
+                resistorDetector.hasBaseline() ? "" : ", no empty-board photo")
+                : "; no resistor detected";
+        byte[] jpeg = tracked
+                ? BoardActivityMeter.rectifiedJpeg(sample, result.outlineOrBoard(),
+                AGENT_IMAGE_WIDTH, AGENT_IMAGE_HEIGHT)
+                : BoardActivityMeter.frameJpeg(sample, 1024);
+        return new BoardSnapshot(trigger, tracked, result.confidence, wireDetector.hasBaseline(),
+                wireSummary, jpeg, tracked);
+    }
+
+    private void showAgentProgress(AssemblyAgent.Progress progress) {
+        int total = activeCircuit.referenceNets.size();
+        int done = progress.completed.size();
+        coverageSummary.setText(String.format(Locale.US,
+                "Progress · %d / %d connections done · %d incorrect",
+                done, total, progress.incorrect.size()));
+        StringBuilder graph = new StringBuilder("Current circuit (assistant's view)\n");
+        for (com.goeum.bonusglass.partb.circuit.ReferenceNet net : activeCircuit.referenceNets) {
+            String mark = progress.incorrect.contains(net.id) ? "✕"
+                    : progress.completed.contains(net.id) ? "●" : "○";
+            String state = progress.incorrect.contains(net.id) ? "INCORRECT"
+                    : progress.completed.contains(net.id) ? "DONE" : "NOT YET";
+            graph.append(mark).append(' ').append(net.label).append(" · ").append(state).append('\n');
+        }
+        if (!progress.nextStep.isEmpty()) graph.append("Next: ").append(progress.nextStep);
+        circuitGraphSummary.setText(graph.toString().trim());
+    }
+
+    private void configureSpeechRecognition() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            assistantMicButton.setEnabled(false);
+            assistantMicButton.setText("No mic");
+            return;
+        }
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+        speechIntent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        speechIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        speechIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toLanguageTag());
+        speechIntent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
+        speechRecognizer.setRecognitionListener(new RecognitionListener() {
+            @Override public void onReadyForSpeech(Bundle params) {
+                assistantMicButton.setText("Listening");
+                assistantMessage.setText("Assistant · Listening for your question…");
+            }
+            @Override public void onResults(Bundle results) {
+                assistantMicButton.setText("Mic");
+                ArrayList<String> matches = results.getStringArrayList(
+                        SpeechRecognizer.RESULTS_RECOGNITION);
+                if (matches != null && !matches.isEmpty()) {
+                    assistantInput.setText(matches.get(0));
+                    answerCircuitQuestion();
+                }
+            }
+            @Override public void onError(int error) {
+                assistantMicButton.setText("Mic");
+                assistantMessage.setText("Assistant · I could not understand that. Please try again.");
+            }
+            @Override public void onBeginningOfSpeech() { }
+            @Override public void onRmsChanged(float rmsdB) { }
+            @Override public void onBufferReceived(byte[] buffer) { }
+            @Override public void onEndOfSpeech() { }
+            @Override public void onPartialResults(Bundle partialResults) { }
+            @Override public void onEvent(int eventType, Bundle params) { }
+        });
+    }
+
+    private void startVoiceQuestion() {
+        if (speechRecognizer == null) return;
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 41);
+            return;
+        }
+        speechRecognizer.startListening(speechIntent);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                                      int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 41 && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startVoiceQuestion();
+        }
+    }
+
+    private void sendAgentGuidance(int level, String message) {
+        GuidanceTransport transport = guidanceTransport;
+        if (transport == null) return;
+        GuidanceDecision decision = new GuidanceDecision(
+                SystemClock.elapsedRealtime(), System.nanoTime(), level, message, null);
+        new Thread(() -> transport.send(decision), "agent-guidance-send").start();
+    }
+
+    private void updateVoiceMuteLabel() {
+        voiceMuteButton.setText(narrator.isMuted() ? "Unmute" : "Mute");
+    }
+
+    private void startDashboard() {
+        try {
+            dashboardServer = new ResearchDashboardServer();
+            dashboardServer.start();
+            dashboardAddress.setText("Live graph · " + dashboardServer.address());
+            updateDashboard();
+        } catch (Exception error) {
+            dashboardAddress.setText("Live graph unavailable · port 8090 is busy");
+            Log.w("ResearchDashboard", "Unable to start dashboard", error);
+        }
+    }
+
+    private void updateDashboard() {
+        ResearchDashboardServer server = dashboardServer;
+        CircuitDefinition circuit = activeCircuit;
+        if (server == null || circuit == null) return;
+        try {
+            JSONObject root = new JSONObject();
+            root.put("circuit", circuit.name);
+            BoardTrackingResult tracking = latestTrackingResult;
+            root.put("trackingState", tracking == null ? "WAITING" : tracking.state.name());
+            root.put("confidence", tracking == null ? 0 : tracking.confidence);
+            root.put("holes", tracking == null || tracking.holeCenters == null
+                    ? 0 : tracking.holeCenters.length / 2);
+            root.put("processingMs", tracking == null ? 0 : tracking.processingTimeMs);
+            root.put("fps", latestStreamFps);
+            // Electrical coverage stays zero until vision assigns component terminals to holes.
+            root.put("coverage", 0.0);
+            root.put("assistant", assistantMessage == null ? "Waiting for session state."
+                    : assistantMessage.getText().toString().replace("Assistant · ", ""));
+
+            WireDetectionResult wire = latestWireDetection;
+            boolean wireDetected = wire != null && wire.detected;
+            root.put("wireDetected", wireDetected);
+            root.put("endpointA", wireDetected ? wire.endpointA : JSONObject.NULL);
+            root.put("endpointB", wireDetected ? wire.endpointB : JSONObject.NULL);
+            root.put("wireConfidence", wireDetected ? wire.confidence : 0);
+
+            JSONArray nodes = new JSONArray();
+            for (ComponentDefinition component : circuit.components) {
+                for (TerminalDefinition terminal : component.terminals) {
+                    JSONObject node = new JSONObject();
+                    node.put("id", component.id + "." + terminal.id);
+                    node.put("label", terminal.label);
+                    node.put("componentId", component.id);
+                    node.put("component", component.label);
+                    nodes.put(node);
+                }
+            }
+            root.put("nodes", nodes);
+
+            JSONArray edges = new JSONArray();
+            JSONArray nets = new JSONArray();
+            for (ReferenceNet net : circuit.referenceNets) {
+                JSONObject netJson = new JSONObject();
+                netJson.put("id", net.id);
+                netJson.put("label", net.label);
+                netJson.put("state", "UNKNOWN");
+                nets.put(netJson);
+                TerminalRef first = null;
+                for (TerminalRef terminal : net.terminals) {
+                    if (first == null) {
+                        first = terminal;
+                    } else {
+                        JSONObject edge = new JSONObject();
+                        edge.put("source", first.toString());
+                        edge.put("target", terminal.toString());
+                        edge.put("label", net.label);
+                        edge.put("state", "UNKNOWN");
+                        edge.put("kind", "required");
+                        edges.put(edge);
+                    }
+                }
+            }
+            root.put("nets", nets);
+            root.put("edges", edges);
+            server.update(root.toString());
+        } catch (Exception error) {
+            Log.w("ResearchDashboard", "Unable to serialize dashboard state", error);
+        }
+    }
+
+    @Override protected void onDestroy() {
+        if (speechRecognizer != null) {
+            speechRecognizer.destroy();
+            speechRecognizer = null;
+        }
+        wireDetector.reset();
+        resistorDetector.reset();
+        AssemblyAgent currentAgent = agent;
+        agent = null;
+        if (currentAgent != null) currentAgent.shutdown();
+        narrator.shutdown();
+        if (dashboardServer != null) {
+            dashboardServer.close();
+            dashboardServer = null;
+        }
+        super.onDestroy();
     }
 
     private void configureVideoTransform(int videoWidth, int videoHeight, int rotation) {
@@ -410,6 +1508,7 @@ public class MainActivity extends AppCompatActivity {
             transform.setScale(correctionX, correctionY, centerX, centerY);
             transform.postRotate(rotation, centerX, centerY);
             videoTexture.setTransform(transform);
+            boardTrackingOverlay.setVideoTransform(transform);
 
             Log.i("VideoTransform", "video=" + videoWidth + "x" + videoHeight
                     + " view=" + viewWidth + "x" + viewHeight

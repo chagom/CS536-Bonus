@@ -209,10 +209,10 @@ public class H264Encoder implements Closeable {
     }
 
     /**
-     * Camera1의 NV21:
+     * Camera1 NV21:
      * Y + VU VU VU
      *
-     * MediaCodec COLOR_FormatYUV420SemiPlanar용 NV12:
+     * NV12 for MediaCodec COLOR_FormatYUV420SemiPlanar:
      * Y + UV UV UV
      */
     private static void nv21ToNv12(byte[] nv21, byte[] nv12, int width, int height) {

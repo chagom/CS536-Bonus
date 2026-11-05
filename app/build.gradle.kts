@@ -1,5 +1,14 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
+}
+
+// Optional overrides from the git-ignored local.properties (no secrets: the model key stays
+// on the laptop agent server).
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
 }
 
 android {
@@ -15,7 +24,19 @@ android {
         versionCode = 1
         versionName = "1.0"
 
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Laptop agent server; reachable over USB after `adb reverse tcp:8095 tcp:8095`.
+        val agentServerUrl = localProperties.getProperty("agent.serverUrl", "http://127.0.0.1:8095")
+        buildConfigField("String", "AGENT_SERVER_URL", "\"$agentServerUrl\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {
@@ -33,6 +54,7 @@ android {
 }
 
 dependencies {
+    implementation("org.opencv:opencv:4.13.0")
     implementation(libs.activity.ktx)
     implementation(libs.appcompat)
     implementation(libs.constraintlayout)

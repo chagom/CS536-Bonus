@@ -65,6 +65,50 @@ public final class FootprintSelector {
     }
 
     /**
+     * LED legs from how holes changed against the empty board: two changed holes near the
+     * dome (legs may be bent up to three holes apart, e.g. A18 and C18), skipping holes the
+     * dome itself covers. Falls back to {@link #led} when no pair changed clearly.
+     *
+     * @param change        [row][column] change 0..1 against the empty board
+     * @param coveredRadius holes within this distance (pitches) of the dome center are hidden
+     *                      by the dome and say nothing about legs
+     */
+    public static Led ledFromChanges(double centerColumn, double centerRow, int columns,
+                                     Set<String> blocked, double[][] change, double coveredRadius) {
+        Led best = null;
+        double bestScore = -1;
+        for (int r1 = 0; r1 < 10; r1++) {
+            for (int c1 = Math.max(1, (int) centerColumn - 4); c1 <= Math.min(columns, (int) centerColumn + 4); c1++) {
+                double p1 = BreadboardLattice.rowPosition(r1);
+                if (!usable(r1, c1, p1, centerColumn, centerRow, coveredRadius, blocked)) continue;
+                for (int r2 = r1; r2 < 10; r2++) {
+                    for (int c2 = Math.max(1, c1 - 3); c2 <= Math.min(columns, c1 + 3); c2++) {
+                        if (r2 == r1 && c2 <= c1) continue;
+                        double p2 = BreadboardLattice.rowPosition(r2);
+                        if (Math.hypot(c2 - c1, p2 - p1) > 3.2) continue;
+                        if (!usable(r2, c2, p2, centerColumn, centerRow, coveredRadius, blocked)) continue;
+                        double offset = Math.hypot((c1 + c2) / 2.0 - centerColumn, (p1 + p2) / 2.0 - centerRow);
+                        if (offset > 2.5) continue;
+                        double score = Math.min(change[r1][c1], change[r2][c2]) - .05 * offset;
+                        if (score > bestScore) {
+                            bestScore = score;
+                            best = new Led(BreadboardLattice.name(r1, c1), BreadboardLattice.name(r2, c2), offset);
+                        }
+                    }
+                }
+            }
+        }
+        return bestScore >= .3 ? best : led(centerColumn, centerRow, columns, blocked);
+    }
+
+    private static boolean usable(int row, int column, double position, double centerColumn,
+                                  double centerRow, double coveredRadius, Set<String> blocked) {
+        if (blocked.contains(BreadboardLattice.name(row, column))) return false;
+        double distance = Math.hypot(column - centerColumn, position - centerRow);
+        return distance > coveredRadius && distance < 3.5;
+    }
+
+    /**
      * Four legs at the corners of the body. A 6 mm button spans about 2 x 3 pitches (often
      * straddling the center channel, rows E and F), a 12 mm button about 2 x 5. Legs that are
      * further apart are joined inside; the button switches between the two closer pairs.
@@ -73,6 +117,12 @@ public final class FootprintSelector {
      */
     public static Button button(double centerColumn, double centerRow, double sidePitches,
                                 int columns, Set<String> blocked) {
+        return button(centerColumn, centerRow, sidePitches, columns, blocked, null);
+    }
+
+    /** @param change [row][column] change 0..1 against the empty board, or null */
+    public static Button button(double centerColumn, double centerRow, double sidePitches,
+                                int columns, Set<String> blocked, double[][] change) {
         boolean large = sidePitches > 3.6;
         int[][] spans = large ? new int[][]{{2, 5}, {5, 2}} : new int[][]{{2, 3}, {3, 2}, {2, 2}};
         Button best = null;
@@ -97,6 +147,11 @@ public final class FootprintSelector {
                         // Prefer the footprint whose size matches the body.
                         double sizeMismatch = Math.abs(Math.max(columnSpan, rowSpan) - sidePitches) * .3;
                         double score = offset + sizeMismatch;
+                        if (change != null) {
+                            // Legs changed the holes they went into.
+                            double legs = (change[r1][c1] + change[r2][c1] + change[r1][c2] + change[r2][c2]) / 4;
+                            score -= legs * .8;
+                        }
                         if (score < bestScore) {
                             bestScore = score;
                             // The longer direction is joined inside: group legs across it.

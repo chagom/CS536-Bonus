@@ -90,6 +90,42 @@ public final class ResistorLeadDetector {
         debugDirectory = directory;
     }
 
+    /**
+     * How much each terminal hole changed against the empty-board photo, 0 (unchanged) .. 1,
+     * relative to the typical change across the board; indexed [row 0..9][column 1..N].
+     * Null without a matching empty-board photo. Shared with the LED and button detectors.
+     */
+    public synchronized double[][] holeChangeMap(Bitmap frame, BreadboardLattice lattice) {
+        if (lattice == null || baseline == null || baselineColumns != lattice.columns) return null;
+        Mat canonical = canonical(frame, lattice);
+        Mat current = gray(canonical);
+        canonical.release();
+        Mat difference = new Mat();
+        Core.absdiff(current, baseline, difference);
+        current.release();
+        int columns = lattice.columns, half = PITCH / 4;
+        double[][] change = new double[10][columns + 1];
+        double[] all = new double[10 * columns];
+        for (int row = 0; row < 10; row++) {
+            for (int column = 1; column <= columns; column++) {
+                Point hole = canonicalPoint(column, BreadboardLattice.rowPosition(row), columns);
+                Rect window = clip(new Rect((int) hole.x - half, (int) hole.y - half,
+                        half * 2 + 1, half * 2 + 1), difference.cols(), difference.rows());
+                change[row][column] = Core.mean(difference.submat(window)).val[0];
+                all[row * columns + column - 1] = change[row][column];
+            }
+        }
+        difference.release();
+        java.util.Arrays.sort(all);
+        double typical = all[all.length / 2], spread = Math.max(4, all[(int) (all.length * .9)] - typical);
+        for (int row = 0; row < 10; row++) {
+            for (int column = 1; column <= columns; column++) {
+                change[row][column] = Math.max(0, Math.min(1, (change[row][column] - typical) / (spread * 2)));
+            }
+        }
+        return change;
+    }
+
     public synchronized boolean hasBaseline() {
         return baseline != null;
     }

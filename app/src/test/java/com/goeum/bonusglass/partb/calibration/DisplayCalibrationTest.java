@@ -71,6 +71,22 @@ public class DisplayCalibrationTest {
         return new float[]{u / 640, v / 400};
     }
 
+    @Test public void cameraPointInvertsAndWindowChangeKeepsTheRegistration() {
+        List<float[]> camera = Arrays.asList(new float[]{.3f, .4f}, new float[]{.6f, .45f},
+                new float[]{.62f, .7f}, new float[]{.28f, .68f});
+        List<float[]> display = new ArrayList<>();
+        for (float[] c : camera) display.add(truth(c[0], c[1]));
+        DisplayCalibration calibration = DisplayCalibration.fit(camera, display);
+        float[] back = calibration.cameraPoint(.5f, .5f), forth = calibration.map(back[0], back[1]);
+        assertEquals(.5, forth[0], 1e-4);
+        assertEquals(.5, forth[1], 1e-4);
+        // Zooming in 2x on the window's upper-left quarter: old = 0.5 * new + 0.
+        DisplayCalibration zoomed = calibration.forNewCameraWindow(.5, .5, 0, 0);
+        float[] viaOld = calibration.map(.2f, .3f), viaNew = zoomed.map(.4f, .6f);
+        assertEquals(viaOld[0], viaNew[0], 1e-4);
+        assertEquals(viaOld[1], viaNew[1], 1e-4);
+    }
+
     @Test public void survivesSerialization() {
         List<float[]> camera = Arrays.asList(new float[]{.3f, .4f}, new float[]{.6f, .45f},
                 new float[]{.62f, .7f}, new float[]{.28f, .68f});

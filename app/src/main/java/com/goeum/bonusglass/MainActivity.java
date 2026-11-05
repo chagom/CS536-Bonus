@@ -162,6 +162,11 @@ public class MainActivity extends AppCompatActivity {
     private static final int AGENT_STILL_HEIGHT = 900;
     private static final int SNAPSHOT_PORT = 8082;
     private volatile String snapshotUrl;
+    // The stream can drop (USB hiccup, glasses busy); reconnect on our own unless the user
+    // pressed Disconnect. Frames are what everything else waits for.
+    private volatile boolean userDisconnected;
+    private static final long RECONNECT_DELAY_MS = 2000L;
+    private volatile long lastFrameAtMs;
 
     // Registration of the see-through display with the real board (one homography per eye).
     private static final String CALIBRATION_PREFS = "glasses_calibration";
@@ -208,6 +213,7 @@ public class MainActivity extends AppCompatActivity {
         calibrationPanel = findViewById(R.id.calibrationPanel);
         calibrationInstruction = findViewById(R.id.calibrationInstruction);
         findViewById(R.id.calibrateGlassesButton).setOnClickListener(view -> startCalibration());
+        findViewById(R.id.fitCameraButton).setOnClickListener(view -> fitCameraToGlassesScreen());
         if (visionAvailable && resistorDetector.loadBaseline(getFilesDir(), BOARD_COLUMNS)) {
             Log.i("ResistorDetector", "Loaded saved empty-board baseline");
         }
@@ -265,10 +271,15 @@ public class MainActivity extends AppCompatActivity {
             status.setText("Demo mode · Setup complete · No video input connected");
         }
 
-        connectButton.setOnClickListener(view->connect());
+        connectButton.setOnClickListener(view -> {
+            userDisconnected = false;
+            connect();
+        });
         disconnectButton.setOnClickListener(view -> {
+            userDisconnected = true;
             disconnect();
             status.setText("Disconnected");
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         });
         assistantAskButton.setOnClickListener(view -> answerCircuitQuestion());
         assistantMicButton.setOnClickListener(view -> startVoiceQuestion());
@@ -279,9 +290,25 @@ public class MainActivity extends AppCompatActivity {
         });
         voiceRepeatButton.setOnClickListener(view -> narrator.repeat());
         captureEmptyBoardButton.setOnClickListener(view -> {
+            if (SystemClock.elapsedRealtime() - lastFrameAtMs > 1500) {
+                String message = "The glasses video isn't coming in. Tap Connect, then try again.";
+                assistantMessage.setText("Assistant · " + message);
+                narrator.speak("baseline-no-video-" + System.nanoTime(), message, true);
+                return;
+            }
             baselineCaptureRequested.set(true);
-            assistantMessage.setText("Assistant · Hold the empty board steady while I capture it "
-                    + "(waiting until the hole grid is recognized).");
+            assistantMessage.setText("Assistant · Hold the empty board steady while I capture it.");
+            // If no usable frame arrives soon, say why instead of waiting silently.
+            mainHandler.postDelayed(() -> {
+                if (!baselineCaptureRequested.getAndSet(false)) return;
+                String message = SystemClock.elapsedRealtime() - lastFrameAtMs > 1500
+                        ? "The glasses video stopped. Tap Connect, then try again."
+                        : latestLattice == null
+                        ? "I can't make out the hole grid. Keep the whole board in view and try again."
+                        : "I still see parts on the board. Remove them all and try again.";
+                assistantMessage.setText("Assistant · " + message);
+                narrator.speak("baseline-timeout-" + System.nanoTime(), message, true);
+            }, 4000);
         });
         resetWireDetectionButton.setOnClickListener(view -> {
             wireDetector.reset();
@@ -586,8 +613,8 @@ public class MainActivity extends AppCompatActivity {
 
                 runOnUiThread(() -> {
                     if (connectionId == session) {
-                        status.setText("H.264 stopped · " + message);
-                        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        status.setText("H.264 stopped · " + message + " · reconnecting…");
+                        scheduleReconnect(session);
                     }
                 });
             } finally {
@@ -686,6 +713,7 @@ public class MainActivity extends AppCompatActivity {
                 PixelCopy.request(surface, sample, copyResult -> {
                     if (copyResult == PixelCopy.SUCCESS && connectionId == session
                             && generation == trackingGeneration) {
+                        lastFrameAtMs = SystemClock.elapsedRealtime();
                         BoardTrackingResult result = boardTracker.analyze(sample);
                         boolean baselineCaptured = false;
                         WireDetectionResult wireResult = null;
@@ -764,7 +792,8 @@ public class MainActivity extends AppCompatActivity {
                                 taken.add(knownResistor.terminalA);
                                 taken.add(knownResistor.terminalB);
                             }
-                            PartBodyDetector.Result parts = partDetector.detect(sample, lattice, taken);
+                            PartBodyDetector.Result parts = partDetector.detect(sample, lattice, taken,
+                                    resistorDetector.holeChangeMap(sample, lattice));
                             latestParts = parts;
                             stages[4] = SystemClock.elapsedRealtime();
                             Log.i("FrameTiming", String.format(Locale.US,
@@ -1237,6 +1266,123 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * Points the camera's digital zoom at exactly what the wearer sees through the glasses
+     * display: the display's corners, mapped back into the camera with the eye alignment,
+     * give the camera window to keep. The alignment is then re-expressed for the new window,
+     * so it stays valid without redoing it. Needs both eyes aligned first.
+     */
+    private void fitCameraToGlassesScreen() {
+        DisplayCalibration left = eyeCalibrations[0], right = eyeCalibrations[1];
+        String url = snapshotUrl;
+        if (left == null || right == null || url == null) {
+            assistantMessage.setText("Assistant · Connect and align the glasses first "
+                    + "(Align glasses with the real board).");
+            return;
+        }
+        String base = url.substring(0, url.lastIndexOf('/'));
+        assistantMessage.setText("Assistant · Fitting the camera to the glasses screen…");
+        new Thread(() -> {
+            try {
+                // Current window: "zoom=2.00 down=1.00 right=0.10"
+                java.util.Map<String, Double> now = parseCameraSettings(httpGet(base + "/camera"));
+                double zoom = now.get("zoom"), down = now.get("down"), side = now.get("right");
+                double[] window = cameraWindow(zoom, down, side);   // {centerX, centerY, size} in sensor units
+
+                // Display corners and center of both eyes, in sensor coordinates.
+                double minX = 1, minY = 1, maxX = 0, maxY = 0;
+                for (DisplayCalibration eye : new DisplayCalibration[]{left, right}) {
+                    for (float[] corner : new float[][]{{0, 0}, {1, 0}, {1, 1}, {0, 1}}) {
+                        float[] frame = eye.cameraPoint(corner[0], corner[1]);
+                        double sx = window[0] - window[2] / 2 + frame[0] * window[2];
+                        double sy = window[1] - window[2] / 2 + frame[1] * window[2];
+                        minX = Math.min(minX, sx); maxX = Math.max(maxX, sx);
+                        minY = Math.min(minY, sy); maxY = Math.max(maxY, sy);
+                    }
+                }
+                double newZoom = Math.max(1, Math.min(6, 1 / Math.max(maxX - minX, maxY - minY)));
+                double travel = (1 - 1 / newZoom) / 2;
+                double newDown = travel <= 0 ? 0 : clamp(((minX + maxX) / 2 - .5) / travel);
+                double newRight = travel <= 0 ? 0 : clamp(-((minY + maxY) / 2 - .5) / travel);
+                httpGet(String.format(Locale.US, "%s/camera?zoom=%.3f&down=%.3f&right=%.3f",
+                        base, newZoom, newDown, newRight));
+
+                // old frame = (newWindowOrigin - oldWindowOrigin + new frame * newSize) / oldSize
+                double[] fresh = cameraWindow(newZoom, newDown, newRight);
+                double scale = fresh[2] / window[2];
+                double offsetX = ((fresh[0] - fresh[2] / 2) - (window[0] - window[2] / 2)) / window[2];
+                double offsetY = ((fresh[1] - fresh[2] / 2) - (window[1] - window[2] / 2)) / window[2];
+                android.content.SharedPreferences.Editor editor =
+                        getSharedPreferences(CALIBRATION_PREFS, MODE_PRIVATE).edit();
+                for (int eye = 0; eye < 2; eye++) {
+                    eyeCalibrations[eye] = eyeCalibrations[eye].forNewCameraWindow(scale, scale, offsetX, offsetY);
+                    editor.putString(EYES[eye], eyeCalibrations[eye].serialize());
+                }
+                editor.apply();
+                String message = String.format(Locale.US, "Camera fitted to the glasses screen "
+                        + "(zoom %.1f). Look at the board inside the glasses screen.", newZoom);
+                Log.i("FitCamera", message + String.format(Locale.US, " down=%.2f right=%.2f",
+                        newDown, newRight));
+                runOnUiThread(() -> {
+                    assistantMessage.setText("Assistant · " + message);
+                    narrator.speak("fit-camera-" + System.nanoTime(), "Camera fitted to the glasses screen.", true);
+                });
+            } catch (Exception error) {
+                Log.w("FitCamera", "Could not fit the camera", error);
+                runOnUiThread(() -> assistantMessage.setText(
+                        "Assistant · Couldn't reach the glasses to change the camera."));
+            }
+        }, "fit-camera").start();
+    }
+
+    /** Camera window {centerX, centerY, size} on the sensor, mirroring the glasses app's math. */
+    private double[] cameraWindow(double zoom, double down, double side) {
+        double travel = (1 - 1 / Math.max(1, zoom)) / 2;
+        // Video rotation 90: the wearer's down runs along sensor +x, right along sensor -y.
+        double centerX = videoRotation == 90 ? .5 + down * travel : .5 + side * travel;
+        double centerY = videoRotation == 90 ? .5 - side * travel : .5 + down * travel;
+        return new double[]{centerX, centerY, 1 / Math.max(1, zoom)};
+    }
+
+    private static double clamp(double value) {
+        return Math.max(-1, Math.min(1, value));
+    }
+
+    private static java.util.Map<String, Double> parseCameraSettings(String text) {
+        java.util.Map<String, Double> values = new java.util.HashMap<>();
+        for (String part : text.trim().split("\\s+")) {
+            String[] pair = part.split("=");
+            if (pair.length == 2) values.put(pair[0], Double.parseDouble(pair[1]));
+        }
+        for (String key : new String[]{"zoom", "down", "right"}) values.putIfAbsent(key, key.equals("zoom") ? 1.0 : 0.0);
+        return values;
+    }
+
+    private static String httpGet(String address) throws java.io.IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        try {
+            connection.setConnectTimeout(2000);
+            connection.setReadTimeout(4000);
+            try (java.io.InputStream in = connection.getInputStream()) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[1024];
+                int read;
+                while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+                return out.toString("UTF-8");
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private void scheduleReconnect(int session) {
+        mainHandler.postDelayed(() -> {
+            if (userDisconnected || connectionId != session) return;
+            Log.i("Stream", "Reconnecting after the stream stopped");
+            connect();
+        }, RECONNECT_DELAY_MS);
+    }
+
     private void createAgent(CircuitDefinition circuit) {
         agent = new AssemblyAgent(BuildConfig.AGENT_SERVER_URL, circuit, new AssemblyAgent.Host() {
             @Override public BoardSnapshot scanBoard(String trigger) {
@@ -1562,6 +1708,17 @@ public class MainActivity extends AppCompatActivity {
             boolean sideways = rotation == 90 || rotation == 270;
             float rotatedWidth = sideways ? videoHeight : videoWidth;
             float rotatedHeight = sideways ? videoWidth : videoHeight;
+            // Grow the video box to the video's own shape (the glasses video is portrait), so
+            // the whole frame shows at full width instead of a cropped band.
+            int fullHeight = Math.round(viewWidth * rotatedHeight / rotatedWidth);
+            View box = (View) videoTexture.getParent();
+            if (Math.abs(box.getHeight() - fullHeight) > 2) {
+                android.view.ViewGroup.LayoutParams params = box.getLayoutParams();
+                params.height = fullHeight;
+                box.setLayoutParams(params);
+                box.post(() -> configureVideoTransform(videoWidth, videoHeight, rotation));
+                return;
+            }
             float targetScale = Math.max(viewWidth / rotatedWidth, viewHeight / rotatedHeight);
             float correctionX = targetScale * videoWidth / viewWidth;
             float correctionY = targetScale * videoHeight / viewHeight;

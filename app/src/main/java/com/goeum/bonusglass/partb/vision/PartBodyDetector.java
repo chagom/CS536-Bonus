@@ -56,6 +56,12 @@ public final class PartBodyDetector {
 
     /** @param blocked holes taken by other parts (resistor leads, wire ends) */
     public synchronized Result detect(Bitmap frame, BreadboardLattice lattice, Set<String> blocked) {
+        return detect(frame, lattice, blocked, null);
+    }
+
+    /** @param change hole change against the empty board ([row][column], 0..1), or null */
+    public synchronized Result detect(Bitmap frame, BreadboardLattice lattice, Set<String> blocked,
+                                      double[][] change) {
         if (lattice == null) return new Result(leds.update(null, null), buttons.update(null, null),
                 null, null, "hole grid not fitted");
         Mat canonical = canonical(frame, lattice), hsv = new Mat();
@@ -72,7 +78,10 @@ public final class PartBodyDetector {
             red.release();
             FootprintSelector.Led led = null;
             if (dome != null) {
-                led = FootprintSelector.led(dome.column, dome.row, lattice.columns, blocked);
+                led = change != null
+                        ? FootprintSelector.ledFromChanges(dome.column, dome.row, lattice.columns,
+                        blocked, change, dome.side * .55)
+                        : FootprintSelector.led(dome.column, dome.row, lattice.columns, blocked);
                 detail.append(String.format(Locale.US, "red dome at %.1f/%.1f", dome.column, dome.row));
                 ledPoint = lattice.framePoint(dome.column, dome.row);
             } else {
@@ -89,7 +98,8 @@ public final class PartBodyDetector {
             dark.release();
             FootprintSelector.Button button = null;
             if (body != null) {
-                button = FootprintSelector.button(body.column, body.row, body.side, lattice.columns, blocked);
+                button = FootprintSelector.button(body.column, body.row, body.side, lattice.columns,
+                        blocked, change);
                 detail.append(String.format(Locale.US, ", square body %.1f pitches at %.1f/%.1f",
                         body.side, body.column, body.row));
                 buttonPoint = lattice.framePoint(body.column, body.row);

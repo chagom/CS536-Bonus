@@ -101,6 +101,29 @@ public final class DisplayCalibration {
         return smallest < trace * 1e-3;
     }
 
+    /** Camera point (normalized frame) seen at a display point; the inverse of {@link #map}. */
+    public float[] cameraPoint(float u, float v) {
+        double a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5];
+        double det = a * e - b * d;
+        double x = (e * (u - c) - b * (v - f)) / det;
+        double y = (a * (v - f) - d * (u - c)) / det;
+        return new float[]{(float) x, (float) y};
+    }
+
+    /**
+     * The same registration after the camera's digital zoom changed: old frame coordinates are
+     * {@code scale * new + offset} (per axis), so the map is composed with that change.
+     */
+    public DisplayCalibration forNewCameraWindow(double scaleX, double scaleY, double offsetX, double offsetY) {
+        double[] m = {scaleX, 0, offsetX, 0, scaleY, offsetY, 0, 0, 1};
+        double[] out = new double[9];
+        for (int r = 0; r < 3; r++)
+            for (int c = 0; c < 3; c++)
+                for (int k = 0; k < 3; k++) out[r * 3 + c] += h[r * 3 + k] * m[k * 3 + c];
+        for (int i = 0; i < 9; i++) out[i] /= out[8];
+        return new DisplayCalibration(out);
+    }
+
     /** Maps a camera point to display coordinates. */
     public float[] map(float x, float y) {
         double w = h[6] * x + h[7] * y + h[8];

@@ -187,20 +187,10 @@ public final class BreadboardLattice {
             p[1] = v - rowSlope * (u - uCenter);
         }
 
-        // Rows: group by v, then match the A..J pattern (also tells rows from rail rows).
-        Arrays.sort(uv, (a, b) -> Double.compare(a[1], b[1]));
-        List<double[]> rows = new ArrayList<>();   // {center v, count}
-        int start = 0;
-        for (int i = 1; i <= n; i++) {
-            if (i == n || uv[i][1] - uv[i - 1][1] > pitch * .4) {
-                if (i - start >= MIN_ROW_HOLES) {
-                    double sum = 0;
-                    for (int k = start; k < i; k++) sum += uv[k][1];
-                    rows.add(new double[]{sum / (i - start), i - start});
-                }
-                start = i;
-            }
-        }
+        // Rows: chains of neighboring holes along the row direction, so a row stays one row
+        // even where perspective makes rows converge; chains at the same height are merged.
+        // Then match the A..J pattern (which also tells terminal rows from rail rows).
+        List<double[]> rows = rowChains(uv, pitch, uCenter);   // {center v, count}
         double[] rowFit = fitRowPattern(rows, pitch);
         if (rowFit == null) {
             StringBuilder groups = new StringBuilder();
@@ -277,7 +267,104 @@ public final class BreadboardLattice {
                 -rowSlope, 1, rowSlope * uCenter, 0, 0, 1};
         double[] toNormalized = {1.0 / RECTIFIED_WIDTH, 0, 0, 0, 1.0 / RECTIFIED_HEIGHT, 0, 0, 0, 1};
         double[] latticeToRect = multiply(toNormalized, multiply(invert(skew), latticeToDeskewed));
-        return new BreadboardLattice(columns, multiply(invert(frameToRect), latticeToRect));
+        BreadboardLattice initial = new BreadboardLattice(columns, multiply(invert(frameToRect), latticeToRect));
+        return refine(initial, holes, columns);
+    }
+
+    /**
+     * The first fit spaces columns and rows evenly in the rectified board, which drifts toward
+     * the ends when the board is seen in perspective. Each detected hole is matched to its
+     * nearest named hole and a full homography (lattice -> frame) is fitted to those pairs;
+     * a few rounds with a tightening match radius follow the perspective across the board.
+     */
+    private static BreadboardLattice refine(BreadboardLattice lattice, float[] holes, int columns) {
+        double[] radii = {.4, .32, .25};
+        for (double radius : radii) {
+            List<double[]> pairs = new ArrayList<>();   // {column, rowPosition, x, y}
+            for (int i = 0; i + 1 < holes.length; i += 2) {
+                double[] at = lattice.latticePoint(holes[i], holes[i + 1]);
+                int column = (int) Math.round(at[0]);
+                if (column < 1 || column > columns) continue;
+                double bestGap = Double.MAX_VALUE, bestRow = 0;
+                for (double position : ROW_POSITIONS) {
+                    double gap = Math.abs(at[1] - position);
+                    if (gap < bestGap) { bestGap = gap; bestRow = position; }
+                }
+                if (Math.hypot(at[0] - column, bestGap) > radius) continue;
+                pairs.add(new double[]{column, bestRow, holes[i], holes[i + 1]});
+            }
+            if (pairs.size() < 40) return lattice;
+            double[] h = fitHomography(pairs);
+            if (h == null) return lattice;
+            lattice = new BreadboardLattice(columns, h);
+        }
+        return lattice;
+    }
+
+    /** Least-squares homography (normalized DLT, h33 = 1) from {u, v, x, y} pairs. */
+    private static double[] fitHomography(List<double[]> pairs) {
+        int n = pairs.size();
+        double[] su = normalizer(pairs, 0), sx = normalizer(pairs, 2);
+        double[][] ata = new double[8][8];
+        double[] atb = new double[8];
+        for (double[] p : pairs) {
+            double u = (p[0] - su[0]) * su[2], v = (p[1] - su[1]) * su[2];
+            double x = (p[2] - sx[0]) * sx[2], y = (p[3] - sx[1]) * sx[2];
+            double[][] rows = {{u, v, 1, 0, 0, 0, -x * u, -x * v}, {0, 0, 0, u, v, 1, -y * u, -y * v}};
+            double[] rhs = {x, y};
+            for (int r = 0; r < 2; r++) {
+                for (int a = 0; a < 8; a++) {
+                    atb[a] += rows[r][a] * rhs[r];
+                    for (int b = 0; b < 8; b++) ata[a][b] += rows[r][a] * rows[r][b];
+                }
+            }
+        }
+        double[] solution = solve(ata, atb);
+        if (solution == null || n < 4) return null;
+        double[] hn = {solution[0], solution[1], solution[2], solution[3], solution[4], solution[5],
+                solution[6], solution[7], 1};
+        // H = Tx^-1 * Hn * Tu
+        double[] tu = {su[2], 0, -su[2] * su[0], 0, su[2], -su[2] * su[1], 0, 0, 1};
+        double[] txInverse = {1 / sx[2], 0, sx[0], 0, 1 / sx[2], sx[1], 0, 0, 1};
+        double[] h = multiply(txInverse, multiply(hn, tu));
+        if (Math.abs(h[8]) < 1e-12) return null;
+        for (int i = 0; i < 9; i++) h[i] /= h[8];
+        return h;
+    }
+
+    /** {meanX, meanY, scale} so the points have mean distance sqrt(2) from the origin. */
+    private static double[] normalizer(List<double[]> pairs, int offset) {
+        double mx = 0, my = 0;
+        for (double[] p : pairs) { mx += p[offset]; my += p[offset + 1]; }
+        mx /= pairs.size();
+        my /= pairs.size();
+        double mean = 0;
+        for (double[] p : pairs) mean += Math.hypot(p[offset] - mx, p[offset + 1] - my);
+        mean /= pairs.size();
+        return new double[]{mx, my, mean < 1e-12 ? 1 : Math.sqrt(2) / mean};
+    }
+
+    private static double[] solve(double[][] matrix, double[] rhs) {
+        int n = rhs.length;
+        double[][] a = new double[n][n + 1];
+        for (int r = 0; r < n; r++) {
+            System.arraycopy(matrix[r], 0, a[r], 0, n);
+            a[r][n] = rhs[r];
+        }
+        for (int col = 0; col < n; col++) {
+            int pivot = col;
+            for (int r = col + 1; r < n; r++) if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
+            if (Math.abs(a[pivot][col]) < 1e-12) return null;
+            double[] swap = a[col]; a[col] = a[pivot]; a[pivot] = swap;
+            for (int r = 0; r < n; r++) {
+                if (r == col) continue;
+                double f = a[r][col] / a[col][col];
+                for (int c = col; c <= n; c++) a[r][c] -= f * a[col][c];
+            }
+        }
+        double[] x = new double[n];
+        for (int r = 0; r < n; r++) x[r] = a[r][n] / a[r][r];
+        return x;
     }
 
     /**
@@ -376,6 +463,51 @@ public final class BreadboardLattice {
             i = parent[i];
         }
         return i;
+    }
+
+    /**
+     * Row groups {v at uCenter, hole count}: holes linked to neighbors within 1.45 pitches and
+     * 18 degrees of the row direction form chains; each chain's line is evaluated at uCenter,
+     * and chains whose lines meet there within 0.4 pitch are one row.
+     */
+    private static List<double[]> rowChains(double[][] uv, double pitch, double uCenter) {
+        int n = uv.length;
+        int[] parent = new int[n];
+        for (int i = 0; i < n; i++) parent[i] = i;
+        double reach = pitch * 1.45, minAlignment = Math.cos(Math.toRadians(18));
+        double[] xs = new double[n], ys = new double[n];
+        for (int i = 0; i < n; i++) { xs[i] = uv[i][0]; ys[i] = uv[i][1]; }
+        new NeighborGrid(xs, ys, reach).forEachPairWithin(reach, (i, j, du, dv, length) -> {
+            if (length > 1e-6 && Math.abs(du) / length >= minAlignment) parent[find(parent, i)] = find(parent, j);
+        });
+        java.util.Map<Integer, List<double[]>> chains = new java.util.HashMap<>();
+        for (int i = 0; i < n; i++) chains.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(uv[i]);
+        List<double[]> lines = new ArrayList<>();   // {v at uCenter, count}
+        for (List<double[]> chain : chains.values()) {
+            if (chain.size() < 3) continue;
+            double mu = 0, mv = 0;
+            for (double[] p : chain) { mu += p[0] / chain.size(); mv += p[1] / chain.size(); }
+            double suu = 0, suv = 0;
+            for (double[] p : chain) { suu += (p[0] - mu) * (p[0] - mu); suv += (p[0] - mu) * (p[1] - mv); }
+            double slope = suu > 1e-6 ? suv / suu : 0;
+            // Short chains carry little slope information; do not extrapolate them far.
+            if (chain.size() < 6) slope = 0;
+            lines.add(new double[]{mv + slope * (uCenter - mu), chain.size()});
+        }
+        lines.sort((x, y) -> Double.compare(x[0], y[0]));
+        List<double[]> rows = new ArrayList<>();
+        for (double[] line : lines) {
+            double[] last = rows.isEmpty() ? null : rows.get(rows.size() - 1);
+            if (last != null && line[0] - last[0] < pitch * .4) {
+                last[0] = (last[0] * last[1] + line[0] * line[1]) / (last[1] + line[1]);
+                last[1] += line[1];
+            } else {
+                rows.add(line.clone());
+            }
+        }
+        List<double[]> kept = new ArrayList<>();
+        for (double[] row : rows) if (row[1] >= MIN_ROW_HOLES) kept.add(row);
+        return kept;
     }
 
     /** {first row center, row pitch} for the best match of the A..J pattern, or null. */

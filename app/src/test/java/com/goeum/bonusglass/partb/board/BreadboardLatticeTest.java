@@ -77,6 +77,27 @@ public class BreadboardLatticeTest {
         assertEquals(30 * 14, board.holes().size());
     }
 
+    /** Board lying flat, seen at an angle (strong perspective); parts confirmed by the user. */
+    @Test public void flatBoardAtAnAnglePlacesTheParts() throws Exception {
+        String json = read("/lattice/flat_board_parts.json");
+        BreadboardLattice lattice = BreadboardLattice.fit(floats(json, "holes"),
+                floats(json, "boardCorners"), 30, 90, true);
+        assertNotNull("lattice should fit a board seen in perspective: " + BreadboardLattice.lastFailure,
+                lattice);
+        // The button center was marked on the top of its body, which (being ~4 mm tall) appears
+        // about half a row further away than its legs; hence the looser tolerance.
+        assertNear(lattice, floats(json, "buttonCenter"), floats(json, "buttonExpected"), .8, "button");
+        assertNear(lattice, floats(json, "resistorCenter"), floats(json, "resistorExpected"), .9, "resistor");
+    }
+
+    private static void assertNear(BreadboardLattice lattice, float[] point, float[] expected,
+                                   double tolerance, String what) {
+        double[] at = lattice.latticePoint(point[0], point[1]);
+        double error = Math.hypot(at[0] - expected[0], at[1] - expected[1]);
+        assertTrue(what + " center at column " + at[0] + ", row position " + at[1]
+                + " (expected " + expected[0] + ", " + expected[1] + ")", error < tolerance);
+    }
+
     private static String read(String resource) throws Exception {
         try (InputStream in = BreadboardLatticeTest.class.getResourceAsStream(resource);
              Scanner scanner = new Scanner(in, StandardCharsets.UTF_8.name())) {

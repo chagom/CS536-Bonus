@@ -42,6 +42,18 @@ public class FootprintSelectorTest {
         assertEquals(new HashSet<>(Arrays.asList("A26", "A27")), new HashSet<>(Arrays.asList(led.holeA, led.holeB)));
     }
 
+    @Test public void bentLedLegsFoundFromHoleChanges() {
+        // Legs in A18 and C18 (two rows apart); the dome hides B18/B17 around its center.
+        double[][] change = new double[10][31];
+        change[0][18] = .9;   // A18
+        change[2][18] = .8;   // C18
+        change[1][17] = 1;    // under the dome
+        FootprintSelector.Led led = FootprintSelector.ledFromChanges(17.4, 1.0, 30,
+                Collections.emptySet(), change, 0.9);
+        assertNotNull(led);
+        assertEquals(new HashSet<>(Arrays.asList("A18", "C18")), new HashSet<>(Arrays.asList(led.holeA, led.holeB)));
+    }
+
     @Test public void ledAvoidsHolesTakenByWires() {
         FootprintSelector.Led led = FootprintSelector.led(26.5, 0, 30,
                 new HashSet<>(Collections.singletonList("A26")));

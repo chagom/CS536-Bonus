@@ -192,6 +192,13 @@
         android:text="Align glasses with the real board" />
 
     <Button
+        android:id="@+id/fitCameraButton"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="6dp"
+        android:text="Fit camera to glasses screen" />
+
+    <Button
         android:id="@+id/boardOrientationButton"
         android:layout_width="match_parent"
         android:layout_height="48dp"

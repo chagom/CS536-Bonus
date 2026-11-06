@@ -59,6 +59,12 @@ public final class PlanarBreadboardTracker {
     // While the board is covered, carry its last pose along with the head motion (estimated
     // from the whole frame) for up to this many samples (~10 s), instead of dropping it.
     private static final int MAX_HELD_SAMPLES = 40;
+    // A half-size board covers about 800 squares of its own hole spacing, even with the rails.
+    // Far more means holes were "found" across hands and desk, not on a board.
+    private static final float MAX_BOARD_AREA_SPACINGS = 1300f;
+    // This much of a regular grid with a matching outline is the whole board, in plain view.
+    private static final int COMPLETE_BOARD_HOLES = 250;
+    private static final double COMPLETE_BOARD_MAX_CV = .35;
     private static final Size MOTION_SIZE = new Size(160, 120);
     private Mat previousMotionFrame;
     private Mat motionWindow;
@@ -145,8 +151,12 @@ public final class PlanarBreadboardTracker {
                         true);
             }
         }
-        boolean partlyCovered = candidate != null && candidate.confidence >= required
+        boolean sizeJump = candidate != null && candidate.confidence >= required
                 && stableCorners != null && sizeJumped(candidate);
+        // A complete grid cannot be a covered board, so the held pose was the wrong one: it can
+        // drift while hands move, and voting would keep rejecting the board in plain view.
+        boolean heldPoseIsWrong = sizeJump && candidate.complete;
+        boolean partlyCovered = sizeJump && !candidate.complete;
         recentSizeJumps.addLast(partlyCovered);
         while (recentSizeJumps.size() > SIZE_CHANGE_WINDOW) recentSizeJumps.removeFirst();
         int jumps = 0;
@@ -181,6 +191,11 @@ public final class PlanarBreadboardTracker {
         boolean wasTracking = stableCorners != null;
         consecutiveFailures = 0;
         heldSamples = 0;
+        if (heldPoseIsWrong) {
+            stableCorners = null;
+            stableOutline = null;
+            recentSizeJumps.clear();
+        }
         stableCorners = smooth(stableCorners, candidate.corners, candidate.spacing);
         if (candidate.outline != null) {
             stableOutline = smooth(stableOutline, candidate.outline, candidate.spacing);
@@ -303,6 +318,15 @@ public final class PlanarBreadboardTracker {
                 return null;
             }
 
+            float areaSpacings = areaRatio * width * height
+                    / Math.max(1f, (float) (cluster.spacing * cluster.spacing));
+            if (areaSpacings > MAX_BOARD_AREA_SPACINGS) {
+                rejectReason = String.format(Locale.US,
+                        "scattered holes=%d spacing=%.1f area=%.3f (%.0f spacings)",
+                        cluster.points.size(), cluster.spacing, areaRatio, areaSpacings);
+                return null;
+            }
+
             float countScore = clamp01((cluster.points.size() - MIN_HOLE_COUNT) / 110f);
             float regularityScore = clamp01(1f - (float) cluster.spacingCv / .65f);
             float areaScore = clamp01((areaRatio - MIN_AREA_RATIO) / .05f);
@@ -316,8 +340,10 @@ public final class PlanarBreadboardTracker {
                 normalizedHoles[i * 2] = (float) (cluster.points.get(i).x / width);
                 normalizedHoles[i * 2 + 1] = (float) (cluster.points.get(i).y / height);
             }
+            boolean complete = outline != null && cluster.points.size() >= COMPLETE_BOARD_HOLES
+                    && cluster.spacingCv <= COMPLETE_BOARD_MAX_CV;
             return new Candidate(corners, outline, normalizedHoles, confidence, detail,
-                    (float) (cluster.spacing / width));
+                    (float) (cluster.spacing / width), complete);
         } finally {
             for (MatOfPoint contour : contours) contour.release();
             rgba.release();
@@ -892,9 +918,12 @@ public final class PlanarBreadboardTracker {
         final float spacing;
 
         final float[] outline;
+        /** Nearly every hole of the board was found on a regular grid. */
+        final boolean complete;
 
         Candidate(float[] corners, float[] outline, float[] holeCenters, float confidence,
-                  String detail, float spacing) {
+                  String detail, float spacing, boolean complete) {
+            this.complete = complete;
             this.corners = corners;
             this.outline = outline;
             this.holeCenters = holeCenters;

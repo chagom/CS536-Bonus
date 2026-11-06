@@ -61,6 +61,7 @@ public final class JumperWireDetector {
 
     private final Map<String, Jumper> confirmed = new LinkedHashMap<>();
     private final Map<String, Integer> misses = new LinkedHashMap<>();
+    private static final double BLACK_OF_BOARD_BRIGHTNESS = .35, MIN_BLACK_WIRE_PITCHES = 3.5;
     // Color votes per wire across frames; the reported color is the most frequent one.
     private final Map<String, Map<String, Integer>> colorVotes = new LinkedHashMap<>();
     private String lastDetail = "";
@@ -89,32 +90,51 @@ public final class JumperWireDetector {
             // The board is white/beige (low saturation); insulation is strongly colored.
             Core.inRange(hsv, new Scalar(0, 110, 70), new Scalar(180, 255, 255), mask);
             if (excludedFramePoints != null) maskOutBody(mask, lattice, excludedFramePoints);
-            // Opening removes printed rail stripes and lettering; insulation survives.
-            Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN,
-                    Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(4, 4)));
-            Mat labels = new Mat(), stats = new Mat(), centroids = new Mat();
-            int count = Imgproc.connectedComponentsWithStats(mask, labels, stats, centroids);
             StringBuilder detail = new StringBuilder();
-            for (int label = 1; label < count && seen.size() < MAX_WIRES; label++) {
-                int area = (int) stats.get(label, Imgproc.CC_STAT_AREA)[0];
-                int width = (int) stats.get(label, Imgproc.CC_STAT_WIDTH)[0];
-                int height = (int) stats.get(label, Imgproc.CC_STAT_HEIGHT)[0];
-                if (area < PITCH * PITCH * .5 || Math.max(width, height) < PITCH * 1.8) continue;
-                Jumper jumper = ends(labels, label, hsv, lattice);
-                if (jumper == null) continue;
-                seen.add(jumper);
-                detail.append(jumper.color).append(' ').append(jumper.key()).append("; ");
-            }
+            collectWires(mask, hsv, lattice, null, seen, detail);
+            // Black insulation has no saturation to find; it is much darker than the board.
+            mask.setTo(new Scalar(0));
+            Scalar brightness = Core.mean(hsv);
+            Core.inRange(hsv, new Scalar(0, 0, 0),
+                    new Scalar(180, 255, brightness.val[2] * BLACK_OF_BOARD_BRIGHTNESS), mask);
+            collectWires(mask, hsv, lattice, "black", seen, detail);
             lastDetail = detail.length() == 0 ? "no jumper" : detail.toString().trim();
-            labels.release();
-            stats.release();
-            centroids.release();
         } finally {
             canonical.release();
             hsv.release();
             mask.release();
         }
         return update(seen);
+    }
+
+    /** @param fixedColor the wire color when the mask already decides it, otherwise null */
+    private static void collectWires(Mat mask, Mat hsv, BreadboardLattice lattice, String fixedColor,
+                                     List<Jumper> seen, StringBuilder detail) {
+        // Opening removes printed rail stripes and lettering; insulation survives.
+        Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN,
+                Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(4, 4)));
+        Mat labels = new Mat(), stats = new Mat(), centroids = new Mat();
+        int count = Imgproc.connectedComponentsWithStats(mask, labels, stats, centroids);
+        for (int label = 1; label < count && seen.size() < MAX_WIRES; label++) {
+            int area = (int) stats.get(label, Imgproc.CC_STAT_AREA)[0];
+            int width = (int) stats.get(label, Imgproc.CC_STAT_WIDTH)[0];
+            int height = (int) stats.get(label, Imgproc.CC_STAT_HEIGHT)[0];
+            if (area < PITCH * PITCH * .5 || Math.max(width, height) < PITCH * 1.8) continue;
+            Jumper jumper = ends(labels, label, hsv, lattice);
+            if (jumper == null) continue;
+            if (fixedColor != null) {
+                // A dark blob this short is the button's plunger and shadow, not a wire.
+                float[] ends = jumper.framePoints;
+                if (lattice.pitchDistance(new float[]{ends[0], ends[1]},
+                        new float[]{ends[2], ends[3]}) < MIN_BLACK_WIRE_PITCHES) continue;
+                jumper = jumper.withColor(fixedColor);
+            }
+            seen.add(jumper);
+            detail.append(jumper.color).append(' ').append(jumper.key()).append("; ");
+        }
+        labels.release();
+        stats.release();
+        centroids.release();
     }
 
     /** Clears a disk around each excluded point (the resistor body sits between its leads). */

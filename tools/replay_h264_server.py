@@ -7,8 +7,12 @@ stills recorded alongside (x3pro_<time>_stillN.jpg), cycling through them.
 
 Usage:
     python3 tools/replay_h264_server.py recordings/x3pro_<time>.h264stream
+    adb -s <glasses> forward --remove tcp:8081  # if the glasses are still plugged in
+    adb -s <glasses> forward --remove tcp:8082
     adb -s <phone> reverse tcp:8081 tcp:8081    # and tcp:8082 for /snapshot
-Then in Glass Viewer connect to http://127.0.0.1:8081/h264 as usual.
+Then force-stop the phone app and connect to http://127.0.0.1:8081/h264 as usual. Removing a
+forward does not close a stream already running over it, so a connected app would stay on
+the live glasses video.
 """
 import glob
 import itertools
@@ -34,24 +38,31 @@ def load(path):
 
 def serve_stream(client, headers, packets):
     with client:
-        client.recv(4096)
-        client.sendall(headers)
-        config, frames = packets[0], packets[1:]
-        client.sendall(config[1])
-        for loop in itertools.count():
-            start = time.monotonic()
-            first = frames[0][0]
-            for pts, packet in frames:
-                delay = (pts - first) / 1e6 - (time.monotonic() - start)
-                if delay > 0:
-                    time.sleep(delay)
-                client.sendall(packet)
-            print(f"loop {loop + 1} finished")
+        try:
+            client.recv(4096)
+            client.sendall(headers)
+            config, frames = packets[0], packets[1:]
+            client.sendall(config[1])
+            for loop in itertools.count():
+                start = time.monotonic()
+                first = frames[0][0]
+                for pts, packet in frames:
+                    delay = (pts - first) / 1e6 - (time.monotonic() - start)
+                    if delay > 0:
+                        time.sleep(delay)
+                    client.sendall(packet)
+                print(f"loop {loop + 1} finished", flush=True)
+        except (BrokenPipeError, ConnectionResetError):
+            print("client disconnected", flush=True)
 
 
-def serve_snapshot(client, stills):
+def serve_control(client, stills):
+    """Port 8082: stills for /snapshot; the glasses display commands are accepted and ignored."""
     with client:
-        client.recv(4096)
+        request = client.recv(4096)
+        if not request.startswith(b"GET /snapshot"):
+            client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
         jpeg = open(next(stills), "rb").read()
         client.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: "
                        + str(len(jpeg)).encode() + b"\r\nConnection: close\r\n\r\n" + jpeg)
@@ -73,11 +84,8 @@ def main(path):
     print(f"{len(packets)} packets; {len(stills)} stills; serving :8081/h264 and :8082/snapshot")
     if stills:
         cycle = itertools.cycle(stills)
-        threading.Thread(target=listen, args=(8082, lambda c: serve_snapshot(c, cycle)), daemon=True).start()
-    try:
-        listen(8081, lambda c: serve_stream(c, headers, packets))
-    except (BrokenPipeError, ConnectionResetError):
-        pass
+        threading.Thread(target=listen, args=(8082, lambda c: serve_control(c, cycle)), daemon=True).start()
+    listen(8081, lambda c: serve_stream(c, headers, packets))
 
 
 if __name__ == "__main__":

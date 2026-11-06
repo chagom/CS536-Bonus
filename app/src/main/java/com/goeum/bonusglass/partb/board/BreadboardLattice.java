@@ -131,15 +131,16 @@ public final class BreadboardLattice {
     // Frame width / height of the unrotated video (1280 x 960); needed to undo the anisotropic
     // normalized coordinates when recovering the camera's view of the board.
     private static final double FRAME_ASPECT = 4.0 / 3.0;
-    // Used when the board is seen too frontally to recover the focal length from the grid.
-    private static final double DEFAULT_FOCAL = 1.5;   // in frame widths
+    // Camera focal length in frame heights at the usual zoom of about 2.7. Recovering it from
+    // the grid measured 0.68 on the recording, which made the viewing-angle shift 5x too large:
+    // this board is seen too frontally for that estimate to hold.
+    private static final double FOCAL_HEIGHTS = 2.5;
 
     /**
      * Where on the board a point really stands when something {@code heightPitches} tall is
      * seen at lattice position (column, rowPosition). Tall parts (LED domes, button bodies)
      * appear shifted away from their legs when the board is seen at an angle; the camera's
-     * view of the board (rotation, distance, focal length) is recovered from the grid's
-     * homography, so the shift follows the head's current viewing angle.
+     * view of the board (rotation, distance) is recovered from the grid's homography, so the shift follows the head's current viewing angle.
      */
     public double[] baseOf(double column, double rowPosition, double heightPitches) {
         double[] base = {column, rowPosition};
@@ -180,7 +181,7 @@ public final class BreadboardLattice {
     }
 
     /**
-     * Camera pose from the homography (Zhang's plane method, principal point at the frame
+     * Camera pose from the homography with a known focal length (principal point at the frame
      * center, square pixels): {r1, r2, r3, t, f} with r3 pointing from the board toward the
      * camera, in pitch units. Coordinates are frame-height units centered on the frame.
      */
@@ -192,14 +193,7 @@ public final class BreadboardLattice {
             g[c] = ax * g[c] - (ax / 2) * g[6 + c];
             g[3 + c] = g[3 + c] - .5 * g[6 + c];
         }
-        double g11 = g[0], g12 = g[1], g21 = g[3], g22 = g[4], g31 = g[6], g32 = g[7];
-        double f2 = Double.NaN;
-        if (Math.abs(g31 * g32) > 1e-12) f2 = -(g11 * g12 + g21 * g22) / (g31 * g32);
-        if (!(f2 > 0)) {
-            double denominator = g31 * g31 - g32 * g32;
-            if (Math.abs(denominator) > 1e-12) f2 = -(g11 * g11 + g21 * g21 - g12 * g12 - g22 * g22) / denominator;
-        }
-        double f = f2 > 0 && Math.sqrt(f2) < 20 ? Math.sqrt(f2) : DEFAULT_FOCAL * ax;
+        double f = FOCAL_HEIGHTS;
         double[] h1 = {g[0] / f, g[3] / f, g[6]}, h2 = {g[1] / f, g[4] / f, g[7]}, h3 = {g[2] / f, g[5] / f, g[8]};
         double scale = 2 / (norm(h1) + norm(h2));
         double[] r1 = times(h1, scale), r2 = times(h2, scale), t = times(h3, scale);

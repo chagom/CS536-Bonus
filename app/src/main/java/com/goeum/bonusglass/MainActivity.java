@@ -959,12 +959,13 @@ public class MainActivity extends AppCompatActivity {
         text.append(check(seen.resistorHoles != null)).append("Resistor")
                 .append(seen.resistorHoles == null ? "" : " · " + seen.resistorHoles[0] + "–"
                         + seen.resistorHoles[1]).append('\n');
+        // Leg holes of tall parts are estimates, so only their rough place is shown.
         text.append(check(seen.ledHoles != null)).append("Red LED")
-                .append(seen.ledHoles == null ? "" : " · " + seen.ledHoles[0] + "–" + seen.ledHoles[1])
+                .append(seen.ledHoles == null ? "" : " · around column " + columnOf(seen.ledHoles[0]))
                 .append('\n');
         text.append(check(seen.buttonSideA != null)).append("Push button")
-                .append(seen.buttonSideA == null ? "" : " · " + String.join("/", seen.buttonSideA)
-                        + " | " + String.join("/", seen.buttonSideB)).append('\n');
+                .append(seen.buttonSideA == null ? "" : " · around column " + columnOf(seen.buttonSideA[0]))
+                .append('\n');
         text.append(check(seen.positiveRailHole != null)).append("Red +5V wire")
                 .append(seen.positiveRailHole == null ? "" : " · rail " + seen.positiveRailHole.split(":")[0])
                 .append('\n');
@@ -999,12 +1000,10 @@ public class MainActivity extends AppCompatActivity {
                     + j.holeA + " to " + j.holeB + ".");
         }
         if (seen.ledHoles != null && announcedParts.add("led")) {
-            narrator.speak("led-found", "I found the LED, in " + seen.ledHoles[0] + " and "
-                    + seen.ledHoles[1] + ".");
+            narrator.speak("led-found", "I found the LED.");
         }
         if (seen.buttonSideA != null && announcedParts.add("button")) {
-            narrator.speak("button-found", "I found the push button, across "
-                    + seen.buttonSideA[0] + " to " + seen.buttonSideB[seen.buttonSideB.length - 1] + ".");
+            narrator.speak("button-found", "I found the push button.");
         }
         if (seen.positiveRailHole != null && announcedParts.add("power+")) {
             narrator.speak("power-positive", "Red supply wire found on rail "
@@ -1014,6 +1013,10 @@ public class MainActivity extends AppCompatActivity {
             narrator.speak("power-ground", "Black ground wire found on rail "
                     + seen.groundRailHole.split(":")[0] + ".");
         }
+    }
+
+    private static String columnOf(String hole) {
+        return hole.replaceAll("[^0-9]", "");
     }
 
     private static String check(boolean done) {
@@ -1029,9 +1032,8 @@ public class MainActivity extends AppCompatActivity {
         boardTrackingOverlay.setResistorDetection(resistor.detected ? resistor : null);
         if (!resistor.detected) return;
         if (announcedParts.add("resistor")) {
-            narrator.speak("resistor-found", "I found the resistor, in " + resistor.terminalA
-                    + " and " + resistor.terminalB + ".");
-            sendAgentGuidance(1, "Resistor " + resistor.terminalA + "–" + resistor.terminalB);
+            narrator.speak("resistor-found", "I found the resistor.");
+            sendAgentGuidance(1, "Resistor found");
         }
     }
 
@@ -1125,8 +1127,23 @@ public class MainActivity extends AppCompatActivity {
                     + " | " + result.state + " " + result.detail
                     + " | grid=" + java.util.Arrays.toString(result.boardCorners)
                     + " | outline=" + java.util.Arrays.toString(result.outlineCorners));
+            dumpTrackerGeometry(dir, sample, result);
         } catch (java.io.IOException error) {
             Log.w("BoardTracker", "Frame dump failed", error);
+        }
+    }
+
+    /** Saves what the grid fit receives, so a failing frame can become a unit-test fixture. */
+    private void dumpTrackerGeometry(java.io.File dir, Bitmap sample, BoardTrackingResult result)
+            throws java.io.IOException {
+        String json = "{\"width\":" + sample.getWidth() + ",\"height\":" + sample.getHeight()
+                + ",\"rotation\":" + videoRotation + ",\"turnedAround\":" + boardTurnedAround
+                + ",\"state\":\"" + result.state + "\""
+                + ",\"boardCorners\":" + java.util.Arrays.toString(result.boardCorners)
+                + ",\"holes\":" + java.util.Arrays.toString(result.holeCenters) + "}";
+        try (java.io.FileOutputStream out =
+                     new java.io.FileOutputStream(new java.io.File(dir, "tracking_geometry.json"))) {
+            out.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
     }
 

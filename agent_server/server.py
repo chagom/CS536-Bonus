@@ -9,7 +9,9 @@ to say, the progress judgment, and an optional note for the glasses.
 Usage:
     MODEL_BACKEND=dummy python3 agent_server/server.py        # no model, for wiring tests
     AGENT_SERVER_SAVE_DIR=agent_server/captures ...           # also save every board image
-    MODEL_API_KEY=... MODEL_BACKEND=<name> python3 agent_server/server.py
+    OPENAI_API_KEY=... MODEL_BACKEND=openai \\
+        OPENAI_TEXT_MODEL=gpt-6-luna OPENAI_VISION_MODEL=gpt-6-luna \\
+        python3 agent_server/server.py
 
 Reach it from the phone over USB with:
     adb -s <phone> reverse tcp:8095 tcp:8095

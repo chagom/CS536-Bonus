@@ -8,6 +8,8 @@ create_backend(). The server validates and trims whatever comes back.
 
 import json
 import os
+import urllib.error
+import urllib.request
 
 from prompt import describe_snapshot
 
@@ -64,11 +66,105 @@ class DummyBackend(Backend):
         }
 
 
+class OpenAIBackend(Backend):
+    """OpenAI Responses API backend, using only Python's standard library.
+
+    The key is read on the laptop when the server starts.  It is never returned
+    to the phone or written to the repository.  Earlier turns are sent as text
+    only; the current turn is the one that includes the board image.  This keeps
+    useful conversational continuity without repeatedly uploading old frames.
+    """
+
+    name = "openai"
+    endpoint = "https://api.openai.com/v1/responses"
+    max_history_turns = 4
+
+    def __init__(self):
+        self.api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("MODEL_API_KEY")
+        # Conversation is cheap by default. A stronger model can be reserved for the
+        # relatively rare requests that actually contain a current board image.
+        legacy_model = os.environ.get("OPENAI_MODEL")
+        self.text_model = os.environ.get("OPENAI_TEXT_MODEL", legacy_model or "gpt-6-luna")
+        self.vision_model = os.environ.get("OPENAI_VISION_MODEL", legacy_model or self.text_model)
+        self.timeout_seconds = int(os.environ.get("MODEL_TIMEOUT_SECONDS", "60"))
+
+    def respond(self, system_prompt, history, turn):
+        payload = {
+            "model": self._model_for(turn),
+            "instructions": system_prompt,
+            "input": self._input(history, turn),
+            "max_output_tokens": 160,
+        }
+        request = urllib.request.Request(
+            self.endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": "Bearer " + self.api_key,
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:
+                result = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")[:1000]
+            raise RuntimeError("OpenAI API returned HTTP {}: {}".format(error.code, detail)) from error
+        except urllib.error.URLError as error:
+            raise RuntimeError("Could not reach the OpenAI API: {}".format(error.reason)) from error
+        return self.parse_reply(self._output_text(result))
+
+    def _model_for(self, turn):
+        return self.vision_model if turn["snapshot"].get("image_jpeg_base64") else self.text_model
+
+    def _input(self, history, turn):
+        items = []
+        for earlier in history[-self.max_history_turns:]:
+            earlier_turn = earlier["turn"]
+            items.append({
+                "role": "user",
+                "content": [{"type": "input_text", "text": self.turn_text(earlier_turn)}],
+            })
+            prior_reply = earlier["reply"]
+            prior_progress = prior_reply.get("progress") or {}
+            prior_text = prior_reply.get("speak") or prior_progress.get("summary", "")
+            if prior_text:
+                items.append({
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": prior_text}],
+                })
+
+        content = [{"type": "input_text", "text": self.turn_text(turn)}]
+        image = turn["snapshot"].get("image_jpeg_base64")
+        if image:
+            # The app already produces JPEG, so do not decode/re-encode it on the server.
+            content.append({
+                "type": "input_image",
+                "image_url": "data:image/jpeg;base64," + image,
+                "detail": "low",
+            })
+        items.append({"role": "user", "content": content})
+        return items
+
+    @staticmethod
+    def _output_text(result):
+        # Responses normally includes output_text.  The fallback supports the
+        # documented output-item shape too, which is useful for mocked tests.
+        if isinstance(result.get("output_text"), str):
+            return result["output_text"]
+        text = []
+        for item in result.get("output", []):
+            for content in item.get("content", []):
+                if content.get("type") == "output_text":
+                    text.append(content.get("text", ""))
+        return "\n".join(text)
+
+
 def create_backend(name):
-    backends = {DummyBackend.name: DummyBackend}
+    backends = {DummyBackend.name: DummyBackend, OpenAIBackend.name: OpenAIBackend}
     if name not in backends:
         raise SystemExit(f"Unknown MODEL_BACKEND '{name}'. Available: {', '.join(backends)}")
+    if name == OpenAIBackend.name and not (os.environ.get("OPENAI_API_KEY") or os.environ.get("MODEL_API_KEY")):
+        raise SystemExit("Set OPENAI_API_KEY (or MODEL_API_KEY) in the laptop environment, never in the app.")
     backend = backends[name]()
-    if name != DummyBackend.name and not os.environ.get("MODEL_API_KEY"):
-        raise SystemExit("Set MODEL_API_KEY in the environment (never in the app).")
     return backend

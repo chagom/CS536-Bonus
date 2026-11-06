@@ -39,6 +39,12 @@ public final class BoardSnapshot {
                 wireSummary, rectifiedJpeg, true, "high-resolution still");
     }
 
+    /** Keeps the observed circuit summary but deliberately omits the costly image payload. */
+    public BoardSnapshot withoutImage() {
+        return new BoardSnapshot(trigger, boardTracked, trackingConfidence, emptyBoardCaptured,
+                wireSummary, null, false, imageSource);
+    }
+
     public static BoardSnapshot unavailable(String trigger, String reason) {
         return new BoardSnapshot(trigger, false, 0f, false, reason, null, false);
     }

@@ -63,8 +63,8 @@ public final class AssemblyAgent {
     private static final int CONNECT_TIMEOUT_MS = 3000;
     // Model calls with an image can take a while.
     private static final int READ_TIMEOUT_MS = 60_000;
-    // Automatic observations speak at most this often so the learner is not narrated at.
-    private static final long MIN_OBSERVATION_GAP_MS = 20_000L;
+    // Do not re-capture a high-resolution image for repeated "does this look right?" questions.
+    private static final long MIN_VISUAL_QUESTION_GAP_MS = 10_000L;
 
     private final String serverUrl;
     private final CircuitDefinition circuit;
@@ -72,7 +72,9 @@ public final class AssemblyAgent {
     private final ExecutorService worker = Executors.newSingleThreadExecutor(
             runnable -> new Thread(runnable, "assembly-agent"));
     private final AtomicBoolean busy = new AtomicBoolean();
-    private volatile long lastObservationMs;
+    private volatile long lastVisualQuestionMs;
+    private volatile BoardSnapshot latestSnapshot;
+    private volatile String lastModelState;
     private String sessionId;
 
     public AssemblyAgent(String serverUrl, CircuitDefinition circuit, Host host) {
@@ -82,23 +84,40 @@ public final class AssemblyAgent {
         this.host = host;
     }
 
-    /** A question or remark from the learner. Always answered, with a fresh look at the board. */
+    /** A question or remark from the learner. Text questions reuse the latest circuit summary. */
     public void ask(String userText) {
         worker.execute(() -> {
-            BoardSnapshot snapshot = host.scanBoard("user_question");
+            boolean needsImage = asksAboutWhatIsVisible(userText)
+                    && System.currentTimeMillis() - lastVisualQuestionMs >= MIN_VISUAL_QUESTION_GAP_MS;
+            BoardSnapshot snapshot;
+            if (needsImage) {
+                lastVisualQuestionMs = System.currentTimeMillis();
+                snapshot = host.scanBoard("user_question");
+                latestSnapshot = snapshot;
+            } else {
+                BoardSnapshot previous = latestSnapshot;
+                snapshot = previous == null
+                        ? BoardSnapshot.unavailable("user_question",
+                        "no board observation has been made yet")
+                        : previous.withoutImage();
+            }
             runTurn("user", userText, snapshot);
         });
     }
 
     /**
-     * The app noticed something on its own (board found, hands lifted, ...). Dropped while the
-     * agent is already working or spoke recently; the next trigger will catch up.
+     * The local vision/graph pipeline may inspect the board continuously, but the LLM only sees
+     * a first observation or a materially changed board. Periodic heartbeats never call it.
      */
     public void observe(BoardSnapshot snapshot, long nowMs) {
-        boolean important = ScanTriggerPolicy.BOARD_FOUND.equals(snapshot.trigger);
+        latestSnapshot = snapshot;
+        if (ScanTriggerPolicy.PERIODIC.equals(snapshot.trigger)) return;
         if (busy.get()) return;
-        if (!important && nowMs - lastObservationMs < MIN_OBSERVATION_GAP_MS) return;
-        lastObservationMs = nowMs;
+        String state = modelState(snapshot);
+        boolean firstObservation = lastModelState == null;
+        boolean changed = !state.equals(lastModelState);
+        if (!firstObservation && !changed) return;
+        lastModelState = state;
         worker.execute(() -> runTurn("event", null, snapshot));
     }
 
@@ -109,7 +128,8 @@ public final class AssemblyAgent {
     private void runTurn(String kind, String text, BoardSnapshot snapshot) {
         setBusy(true);
         try {
-            snapshot = host.sharpen(snapshot);
+            // A high-resolution still is only useful when this request will carry an image.
+            if (snapshot.jpeg != null) snapshot = host.sharpen(snapshot);
             if (sessionId == null) {
                 JSONObject started = post("/v1/session",
                         new JSONObject().put("circuit", circuitJson(circuit)));
@@ -133,7 +153,7 @@ public final class AssemblyAgent {
             applyReply(reply);
         } catch (ServerException error) {
             Log.e(TAG, "Agent server error " + error.status + ": " + error.getMessage());
-            host.onError("The assistant had a problem (error " + error.status + ").");
+            host.onError(friendlyServerError(error));
         } catch (IOException | JSONException error) {
             Log.e(TAG, "Agent server unreachable at " + serverUrl, error);
             host.onError("I cannot reach the assistant server on the laptop.");
@@ -243,6 +263,41 @@ public final class AssemblyAgent {
         if (array == null) return result;
         for (int i = 0; i < array.length(); i++) result.add(array.optString(i));
         return result;
+    }
+
+    private static String friendlyServerError(ServerException error) {
+        String detail = error.getMessage();
+        if (detail != null && detail.contains("credit_balance_exhausted")) {
+            return "The assistant API project has no remaining credits. Add credits, then try again.";
+        }
+        if (detail != null && (detail.contains("project_spend_limit_exceeded")
+                || detail.contains("organization_spend_limit_exceeded"))) {
+            return "The assistant API spend limit was reached. Increase the project limit to continue.";
+        }
+        return "The assistant had a server problem (error " + error.status + ").";
+    }
+
+    /**
+     * Images are reserved for direct visual checks. All other questions (for example, why a
+     * resistor is needed) stay text-only and use the last observed circuit summary.
+     */
+    private static boolean asksAboutWhatIsVisible(String text) {
+        if (text == null) return false;
+        String question = text.toLowerCase(java.util.Locale.ROOT);
+        String[] visualTerms = {"this", "that", "look", "see", "show", "image", "photo",
+                "board", "wire", "connection", "missing", "check", "맞아", "맞나요", "이거",
+                "저거", "여기", "보여", "사진", "보드", "전선", "연결", "뭐가 없어", "확인"};
+        for (String term : visualTerms) {
+            if (question.contains(term)) return true;
+        }
+        return false;
+    }
+
+    /** Ignores transient confidence values so a steady board does not re-trigger the LLM. */
+    private static String modelState(BoardSnapshot snapshot) {
+        String summary = snapshot.wireSummary == null ? "" : snapshot.wireSummary;
+        summary = summary.replaceAll("confidence [0-9.]+", "confidence");
+        return snapshot.boardTracked + "|" + snapshot.emptyBoardCaptured + "|" + summary;
     }
 
     private void setBusy(boolean value) {

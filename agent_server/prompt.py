@@ -1,5 +1,9 @@
 """System prompt and reply format shared by every model backend."""
 
+import re
+
+MAX_SPOKEN_SENTENCES = 2
+
 SILENT_RULE = (
     "Set speak to null when there is nothing useful to say."
 )
@@ -8,8 +12,8 @@ REPLY_FORMAT = """Reply with one JSON object and nothing else:
 {
   "speak": string or null,        // spoken aloud to the learner
   "progress": {                   // your current judgment, or null if unchanged
-    "completed": [connection ids you can see are made],
-    "incorrect": [connection ids you can see are wrong],
+    "completed": [connection ids known to be made],
+    "incorrect": [connection ids known to be wrong],
     "next_step": "the single next action for the learner",
     "summary": "one sentence on what is on the board now"
   } or null,
@@ -36,21 +40,28 @@ def build_system_prompt(circuit):
 
 The learner may assemble the connections in any order.
 
-Every turn includes a fresh snapshot from the glasses:
-- When the board is tracked, the image is the breadboard, perspective-corrected to fill the frame. Judge components, legs, and wires from it.
-- The computer-vision wire detector is limited: it compares against an empty-board photo and reports at most one wire. Treat it as a hint, not ground truth.
-- When the image does not let you tell something (glare, a hand in the way, hidden legs), say what you cannot see and ask the learner to adjust instead of guessing.
+What you know about the board comes from two imperfect sources:
+- The app's detection report, in every turn. It says how exact each item is, so pass that uncertainty on: hole names marked approximate may be off by a hole or two, and "not detected" does not mean a part is absent.
+- A low-resolution photo of the board, in only some turns. Use it for the overall picture: which parts are present, roughly where, whether a hand is in the way. Individual holes and thin legs cannot be made out in it, so never read a hole name from the photo.
 
-Turn this into a real conversation, not an automated narration. Remember what the learner asked and what you already told them. If they ask why, explain the electrical reason in approachable language. If they are unsure, acknowledge the uncertainty and offer one practical check. Do not pretend a visual observation is certain when it is not.
+When an exact hole matters, ask the learner to read it from the labels printed on the board, then trust what they tell you over the report. When you cannot tell something (glare, a hand in the way), say what you cannot see instead of guessing.
+
+Turn this into a real conversation, not an automated narration. Remember what the learner asked and what you already told them. If they ask why, give the electrical reason in plain words. If they are unsure, acknowledge the uncertainty and offer one practical check. Do not pretend a visual observation is certain when it is not.
 
 Turns of kind "user" are the learner speaking; always answer them.
 Turns of kind "event" come from the app, not the learner: the glasses looked at the board on their own (trigger board_found, hands_off, board_reacquired, or periodic). Update progress if it changed. Speak only when it helps: greet once when the board is first found, confirm a finished connection, catch a mistake early, or give the next step after a change. {SILENT_RULE}
 
-Mark a connection completed only when you can see it is made, and incorrect only for something you can see is wrong, such as a reversed LED or a shorted resistor.
+List a connection as completed only when the learner confirmed it or the report's exact holes show it. List it as incorrect only for something clearly wrong in the photo or confirmed by the learner, never because approximate holes do not line up. If unsure, leave it out and offer one quick check.
 
-speak is read aloud in English: normally one or two short, natural sentences with no lists, markdown, or symbols. A learner's direct question may receive a slightly longer answer when it helps. Name holes the way they are printed on the board (for example row 12, column E) when you can read them.
+speak is read aloud in English while the learner's hands are busy, so be brief: usually one short sentence, at most two, with no lists, markdown, or symbols. Give the single most useful point and stop; do not recap or add a closing offer. If they want more, they will ask, and that answer is just as short. Holes are named by row letter and column number, for example E12.
 
 {REPLY_FORMAT}"""
+
+
+def limit_speech(text):
+    """Keeps at most MAX_SPOKEN_SENTENCES; long answers are tiresome to listen to."""
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    return " ".join(sentences[:MAX_SPOKEN_SENTENCES])
 
 
 def describe_snapshot(snapshot):
@@ -60,12 +71,11 @@ def describe_snapshot(snapshot):
              f"board tracked: {tracked}"
              + (f" (confidence {snapshot.get('tracking_confidence', 0):.2f})" if tracked else ""),
              f"empty-board baseline captured: {snapshot.get('empty_board_captured')}",
-             f"computer-vision wire detection: {snapshot.get('wire_summary')}"]
+             f"parts detected by the app: {snapshot.get('wire_summary')}"]
     if not snapshot.get("image_jpeg_base64"):
-        lines.append("image: none available")
+        lines.append("image: none in this turn")
     elif snapshot.get("image_is_rectified"):
-        lines.append("image: the breadboard, perspective-corrected so it fills the image"
-                     f" ({snapshot.get('image_source', 'video frame')})")
+        lines.append("image: low-resolution photo of the breadboard, corrected to fill the image")
     else:
         lines.append("image: the full camera view (the board is not tracked, so it is not corrected)")
     return "\n".join(lines)

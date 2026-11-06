@@ -33,7 +33,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from backends import create_backend
-from prompt import build_system_prompt
+from prompt import build_system_prompt, limit_speech
 
 PORT = int(os.environ.get("AGENT_SERVER_PORT", "8095"))
 MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -81,7 +81,7 @@ def normalize_reply(reply, circuit):
     """Keeps only well-formed fields so a misbehaving model cannot crash the phone."""
     net_ids = {net["id"] for net in circuit.get("nets", [])}
     speak = reply.get("speak")
-    speak = speak.strip() if isinstance(speak, str) and speak.strip() else None
+    speak = limit_speech(speak) if isinstance(speak, str) and speak.strip() else None
 
     progress = reply.get("progress")
     if isinstance(progress, dict):

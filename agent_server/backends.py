@@ -7,11 +7,15 @@ create_backend(). The server validates and trims whatever comes back.
 """
 
 import json
+import logging
 import os
+import re
 import urllib.error
 import urllib.request
 
 from prompt import describe_snapshot
+
+log = logging.getLogger("agent_server")
 
 
 class Backend:
@@ -31,11 +35,41 @@ class Backend:
 
     @staticmethod
     def parse_reply(text):
-        """Extracts the JSON object from a model's text reply."""
+        """Extracts the reply from a model's text, keeping what it can if the JSON is cut off.
+
+        A learner should still hear the answer when the output limit truncates the JSON or
+        the model answers in plain text. Progress and glasses notes are dropped in that case.
+        """
         start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
-            raise ValueError(f"model reply had no JSON object: {text[:200]!r}")
-        return json.loads(text[start:end + 1])
+        if start >= 0 and end > start:
+            try:
+                return json.loads(text[start:end + 1])
+            except json.JSONDecodeError:
+                pass
+        speak = Backend._salvage_speak(text) if start >= 0 else text.strip()
+        if not speak:
+            raise RuntimeError(f"model reply was unusable: {text[:200]!r}")
+        log.warning("model reply was not valid JSON; kept only the spoken text")
+        return {"speak": speak, "progress": None, "glasses": None}
+
+    @staticmethod
+    def _salvage_speak(text):
+        match = re.search(r'"speak"\s*:\s*"((?:[^"\\]|\\.)*)("?)', text)
+        if not match:
+            return ""
+        value, closed = match.group(1), match.group(2)
+        if value.endswith("\\") and not value.endswith("\\\\"):
+            value = value[:-1]
+        try:
+            value = json.loads('"' + value + '"')
+        except json.JSONDecodeError:
+            return ""
+        if not closed:
+            # Cut off mid-sentence: speak only the sentences that finished.
+            ends = [value.rfind(mark) for mark in ".!?"]
+            if max(ends) > 0:
+                value = value[:max(ends) + 1]
+        return value.strip()
 
 
 class DummyBackend(Backend):
@@ -78,6 +112,9 @@ class OpenAIBackend(Backend):
     name = "openai"
     endpoint = "https://api.openai.com/v1/responses"
     max_history_turns = 4
+    # Room for the spoken answer plus the progress JSON; reasoning models also spend this
+    # budget on reasoning, and a reply cut off here loses its progress update.
+    max_output_tokens = 800
 
     def __init__(self):
         self.api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("MODEL_API_KEY")
@@ -93,7 +130,7 @@ class OpenAIBackend(Backend):
             "model": self._model_for(turn),
             "instructions": system_prompt,
             "input": self._input(history, turn),
-            "max_output_tokens": 160,
+            "max_output_tokens": self.max_output_tokens,
         }
         request = urllib.request.Request(
             self.endpoint,
@@ -112,6 +149,8 @@ class OpenAIBackend(Backend):
             raise RuntimeError("OpenAI API returned HTTP {}: {}".format(error.code, detail)) from error
         except urllib.error.URLError as error:
             raise RuntimeError("Could not reach the OpenAI API: {}".format(error.reason)) from error
+        if result.get("status") == "incomplete":
+            log.warning("model reply incomplete: %s", result.get("incomplete_details"))
         return self.parse_reply(self._output_text(result))
 
     def _model_for(self, turn):

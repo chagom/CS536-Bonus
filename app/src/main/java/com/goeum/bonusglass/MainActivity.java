@@ -41,6 +41,7 @@ import android.view.View;
 import com.goeum.bonusglass.partb.BoardTrackingOverlayView;
 import com.goeum.bonusglass.agent.AssemblyAgent;
 import com.goeum.bonusglass.agent.BoardSnapshot;
+import com.goeum.bonusglass.agent.PartsReport;
 import com.goeum.bonusglass.agent.ScanTriggerPolicy;
 import com.goeum.bonusglass.partb.dashboard.ResearchDashboardServer;
 import com.goeum.bonusglass.partb.vision.BoardActivityMeter;
@@ -1500,37 +1501,24 @@ public class MainActivity extends AppCompatActivity {
     private BoardSnapshot captureSnapshot(String trigger, Bitmap sample, BoardTrackingResult result,
                                           WireDetectionResult wireResult) {
         boolean tracked = result.hasReliablePose();
-        WireDetectionResult wire = wireResult != null ? wireResult : latestWireDetection;
-        String wireSummary;
-        if (!wireDetector.hasBaseline()) {
-            wireSummary = "not running (no empty-board photo has been captured)";
-        } else if (wire == null || !wire.detected) {
-            wireSummary = "no wire detected" + (wire == null ? "" : " (" + wire.detail + ")");
-        } else {
-            wireSummary = String.format(Locale.US, "one wire between holes %s and %s "
-                    + "(confidence %.2f)", wire.endpointA, wire.endpointB, wire.confidence);
+        List<String> jumperText = new ArrayList<>();
+        for (JumperWireDetector.Jumper j : latestJumpers) {
+            jumperText.add(j.color + " " + j.holeA + "-" + j.holeB);
         }
-        PowerLeadDetector.Result power = latestPower;
-        wireSummary += "; supply: " + (power == null ? "not checked" : power.summary());
-        List<JumperWireDetector.Jumper> jumpers = latestJumpers;
-        StringBuilder jumperText = new StringBuilder();
-        for (JumperWireDetector.Jumper j : jumpers) {
-            jumperText.append(jumperText.length() == 0 ? "" : ", ").append(j.color).append(' ')
-                    .append(j.holeA).append('-').append(j.holeB);
-        }
-        wireSummary += "; jumpers on the board: " + (jumpers.isEmpty() ? "none" : jumperText);
         ResistorDetectionResult resistor = latestResistorDetection;
-        wireSummary += resistor != null && resistor.detected
-                ? String.format(Locale.US, "; resistor leads in %s and %s (confidence %.2f%s)",
-                resistor.terminalA, resistor.terminalB, resistor.confidence,
-                resistorDetector.hasBaseline() ? "" : ", no empty-board photo")
-                : "; no resistor detected";
+        PartBodyDetector.Result parts = latestParts;
+        PowerLeadDetector.Result power = latestPower;
+        String partsReport = PartsReport.describe(jumperText,
+                resistor != null && resistor.detected
+                        ? new String[]{resistor.terminalA, resistor.terminalB} : null,
+                parts != null && parts.led != null, parts != null && parts.button != null,
+                power == null ? null : power.summary());
         byte[] jpeg = tracked
                 ? BoardActivityMeter.rectifiedJpeg(sample, result.outlineOrBoard(),
                 AGENT_IMAGE_WIDTH, AGENT_IMAGE_HEIGHT)
                 : BoardActivityMeter.frameJpeg(sample, 1024);
         return new BoardSnapshot(trigger, tracked, result.confidence, wireDetector.hasBaseline(),
-                wireSummary, jpeg, tracked);
+                partsReport, jpeg, tracked);
     }
 
     private void showAgentProgress(AssemblyAgent.Progress progress) {

@@ -6,6 +6,20 @@ import unittest
 from unittest.mock import patch
 
 import backends
+import prompt
+import server
+
+
+class SpeechLimitTest(unittest.TestCase):
+    def test_keeps_two_sentences(self):
+        self.assertEqual("One. Two?", prompt.limit_speech("One. Two? Three! Four."))
+
+    def test_short_answer_is_untouched(self):
+        self.assertEqual("Use hole E12.", prompt.limit_speech(" Use hole E12. "))
+
+    def test_server_applies_the_limit(self):
+        reply = server.normalize_reply({"speak": "One. Two. Three."}, {"nets": []})
+        self.assertEqual("One. Two.", reply["speak"])
 
 
 class FakeResponse:
@@ -69,6 +83,34 @@ class OpenAIBackendTest(unittest.TestCase):
         self.assertEqual(3, len(items))
         self.assertEqual(1, len(items[0]["content"]))
         self.assertEqual("output_text", items[1]["content"][0]["type"])
+
+    def test_truncated_json_still_speaks_the_finished_sentences(self):
+        reply = backends.Backend.parse_reply(
+            '{"speak": "The LED needs a resistor. It limits the curr')
+        self.assertEqual("The LED needs a resistor.", reply["speak"])
+        self.assertIsNone(reply["progress"])
+
+    def test_json_cut_off_after_speak_keeps_all_of_it(self):
+        reply = backends.Backend.parse_reply(
+            '{"speak": "Check \\"E12\\" first", "progress": {"completed": ["pow')
+        self.assertEqual('Check "E12" first', reply["speak"])
+
+    def test_plain_text_reply_is_spoken(self):
+        self.assertEqual("Yes, that looks fine.",
+                         backends.Backend.parse_reply("Yes, that looks fine.")["speak"])
+
+    def test_unusable_reply_is_a_model_failure(self):
+        for text in ("", '{"progress": {"comp'):
+            with self.assertRaises(RuntimeError):
+                backends.Backend.parse_reply(text)
+
+    def test_complete_json_is_returned_whole(self):
+        reply = backends.Backend.parse_reply('{"speak": null, "progress": {"completed": []}}')
+        self.assertIsNone(reply["speak"])
+        self.assertEqual([], reply["progress"]["completed"])
+
+    def test_output_limit_leaves_room_for_the_progress_json(self):
+        self.assertGreaterEqual(backends.OpenAIBackend().max_output_tokens, 600)
 
     def test_history_allows_a_silent_event_reply(self):
         backend = backends.OpenAIBackend()

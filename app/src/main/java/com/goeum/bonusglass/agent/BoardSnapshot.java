@@ -59,7 +59,7 @@ public final class BoardSnapshot {
         }
         text.append('\n');
         text.append("empty-board baseline captured: ").append(emptyBoardCaptured).append('\n');
-        text.append("computer-vision wire detection: ").append(wireSummary).append('\n');
+        text.append("parts detected by the app: ").append(wireSummary).append('\n');
         if (jpeg == null) {
             text.append("image: none available");
         } else if (jpegIsRectified) {

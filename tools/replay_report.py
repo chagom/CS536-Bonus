@@ -18,7 +18,7 @@ def main(path):
     tracker, grid = collections.Counter(), collections.Counter()
     wires, resistor, led, button = (collections.Counter() for _ in range(4))
     for line in open(path, errors="ignore"):
-        found = re.search(r" I (BoardTracker|ResistorDetector|JumperDetector|PartDetector): (.*)", line)
+        found = re.search(r" I[ /](BoardTracker|ResistorDetector|JumperDetector|PartDetector)(?:\(\s*\d+\))?\s*: (.*)", line)
         if not found:
             continue
         tag, text = found.groups()

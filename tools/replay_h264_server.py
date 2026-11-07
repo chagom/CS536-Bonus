@@ -7,6 +7,7 @@ stills recorded alongside (x3pro_<time>_stillN.jpg), cycling through them.
 
 Usage:
     python3 tools/replay_h264_server.py recordings/x3pro_<time>.h264stream
+    python3 tools/replay_h264_server.py <recording> --start 540 --end 800   # only that part, in seconds
     adb -s <glasses> forward --remove tcp:8081  # if the glasses are still plugged in
     adb -s <glasses> forward --remove tcp:8082
     adb -s <phone> reverse tcp:8081 tcp:8081    # and tcp:8082 for /snapshot
@@ -14,6 +15,7 @@ Then force-stop the phone app and connect to http://127.0.0.1:8081/h264 as usual
 forward does not close a stream already running over it, so a connected app would stay on
 the live glasses video.
 """
+import argparse
 import glob
 import itertools
 import socket
@@ -34,6 +36,33 @@ def load(path):
         packets.append((pts, body[offset:offset + 16 + length]))
         offset += 16 + length
     return headers, packets
+
+
+def starts_with_keyframe(packet):
+    """True when the access unit holds an IDR picture, where a decoder can start."""
+    data, offset = packet[16:], 0
+    while True:
+        offset = data.find(b"\x00\x00\x01", offset)
+        if offset < 0 or offset + 3 >= len(data):
+            return False
+        if data[offset + 3] & 0x1f == 5:
+            return True
+        offset += 3
+
+
+def clip(packets, start, end):
+    """Keeps the config packet and the frames in the range, starting at the keyframe before it."""
+    config, frames = packets[0], packets[1:]
+    first_pts = frames[0][0]
+    begin = 0
+    for index, (pts, packet) in enumerate(frames):
+        if (pts - first_pts) / 1e6 > start:
+            break
+        if starts_with_keyframe(packet):
+            begin = index
+    kept = [f for f in frames[begin:] if end is None or (f[0] - first_pts) / 1e6 <= end]
+    print(f"clip starts at {(frames[begin][0] - first_pts) / 1e6:.1f} s", flush=True)
+    return [config] + kept
 
 
 def serve_stream(client, headers, packets):
@@ -78,8 +107,9 @@ def listen(port, handler):
         threading.Thread(target=handler, args=(client,), daemon=True).start()
 
 
-def main(path):
+def main(path, start=0, end=None):
     headers, packets = load(path)
+    packets = clip(packets, start, end)
     stills = sorted(glob.glob(path.rsplit(".", 1)[0] + "_still*.jpg"))
     print(f"{len(packets)} packets; {len(stills)} stills; serving :8081/h264 and :8082/snapshot")
     if stills:
@@ -89,4 +119,9 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("recording")
+    parser.add_argument("--start", type=float, default=0)
+    parser.add_argument("--end", type=float)
+    options = parser.parse_args()
+    main(options.recording, options.start, options.end)

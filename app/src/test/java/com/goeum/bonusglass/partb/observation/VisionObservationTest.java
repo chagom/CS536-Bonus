@@ -73,6 +73,37 @@ public class VisionObservationTest {
         assertTrue(has(outcome.evaluation.missing, "required_power"));
     }
 
+    @Test public void wiringWithoutLedAndButtonHolesIsNeitherDoneNorWrong() {
+        // The app leaves out the estimated LED and button holes, even with everything else seen.
+        VisionObservation.Seen seen = new VisionObservation.Seen();
+        seen.resistorHoles = new String[]{"I10", "G15"};
+        seen.positiveRailHole = "RJ2:2";
+        seen.groundRailHole = "RJ1:2";
+        seen.jumpers.add(new String[]{"C26", "F15"});
+        seen.jumpers.add(new String[]{"RJ2:5", "J8"});
+        seen.jumpers.add(new String[]{"RJ1:28", "E27"});
+        VisionObservation.Outcome outcome = VisionObservation.evaluate(
+                CircuitCatalog.find("led-button"), board, seen);
+        assertTrue(has(outcome.evaluation.unknown, "required_button_resistor"));
+        assertEquals(0, outcome.evaluation.incorrect.size());
+        assertEquals(false, outcome.evaluation.complete);
+    }
+
+    @Test public void onePartCannotStandInForSeveralOfTheSameType() {
+        VisionObservation.Seen seen = new VisionObservation.Seen();
+        seen.resistorHoles = new String[]{"I10", "G15"};
+        seen.ledHoles = new String[]{"A26", "A27"};
+        seen.buttonSideA = new String[]{"E8", "F8"};
+        seen.buttonSideB = new String[]{"E10", "F10"};
+        for (String id : new String[]{"arduino-dino-game", "arduino-ultrasonic-radar"}) {
+            CircuitDefinition scenario = CircuitCatalog.find(id);
+            VisionObservation.Outcome outcome = VisionObservation.evaluate(scenario, board, seen);
+            assertEquals(id, 0, outcome.evaluation.satisfied.size());
+            assertEquals(id, 0, outcome.evaluation.incorrect.size());
+            assertEquals(id, scenario.referenceNets.size(), outcome.evaluation.unknown.size());
+        }
+    }
+
     @Test public void supplyWithoutJumperIsStillMissing() {
         VisionObservation.Seen seen = new VisionObservation.Seen();
         seen.resistorHoles = new String[]{"I10", "G15"};

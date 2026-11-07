@@ -12,6 +12,9 @@ import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Collections;
+import java.util.ArrayDeque;
+
+import org.json.JSONObject;
 
 /** Read-only local dashboard for demos and research observation. */
 public final class ResearchDashboardServer implements Closeable {
@@ -20,6 +23,8 @@ public final class ResearchDashboardServer implements Closeable {
     private final ServerSocket server;
     private volatile boolean running = true;
     private volatile String stateJson = "{\"status\":\"waiting\"}";
+    private final ArrayDeque<String> metricRows = new ArrayDeque<>();
+    private static final int MAX_METRIC_ROWS = 36_000;
 
     public ResearchDashboardServer() throws Exception {
         server = new ServerSocket();
@@ -41,8 +46,21 @@ public final class ResearchDashboardServer implements Closeable {
         Log.i(TAG, "Dashboard listening at " + address());
     }
 
-    public void update(String json) {
-        if (json != null && !json.trim().isEmpty()) stateJson = json;
+    public synchronized void update(String json) {
+        if (json == null || json.trim().isEmpty()) return;
+        stateJson = json;
+        try {
+            JSONObject d = new JSONObject(json);
+            metricRows.addLast(System.currentTimeMillis() + "," + csv(d.optString("circuit")) + ","
+                    + d.optBoolean("cvEnabled", true) + "," + d.optDouble("receivedFps") + "," + d.optDouble("payloadMbps") + ","
+                    + d.optDouble("arrivalJitterMs") + "," + d.optLong("stalls") + ","
+                    + d.optLong("stallDurationMs") + "," + d.optLong("decoderDrops") + ","
+                    + d.optLong("processingMs") + "," + csv(d.optString("trackingState")) + ","
+                    + d.optDouble("confidence"));
+            while (metricRows.size() > MAX_METRIC_ROWS) metricRows.removeFirst();
+        } catch (Exception error) {
+            Log.w(TAG, "Unable to append metric row", error);
+        }
     }
 
     public String address() {
@@ -58,6 +76,8 @@ public final class ResearchDashboardServer implements Closeable {
             while ((line = reader.readLine()) != null && !line.isEmpty()) { }
             if (request.startsWith("GET /api/state ")) {
                 respond(client, "application/json; charset=utf-8", stateJson);
+            } else if (request.startsWith("GET /api/metrics.csv ")) {
+                respond(client, "text/csv; charset=utf-8", metricsCsv());
             } else if (request.startsWith("GET / ")) {
                 respond(client, "text/html; charset=utf-8", html());
             } else {
@@ -78,6 +98,16 @@ public final class ResearchDashboardServer implements Closeable {
         output.flush();
     }
 
+    private synchronized String metricsCsv() {
+        StringBuilder csv = new StringBuilder("unix_time_ms,circuit,cv_enabled,received_fps,application_mbps,arrival_jitter_ms,stalls,stall_duration_ms,decoder_drops,cv_processing_ms,tracking_state,tracking_confidence\n");
+        for (String row : metricRows) csv.append(row).append('\n');
+        return csv.toString();
+    }
+
+    private static String csv(String value) {
+        return "\"" + (value == null ? "" : value.replace("\"", "\"\"")) + "\"";
+    }
+
     private static String html() {
         return "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
                 + "<title>BonusGlass Live Circuit</title><style>"
@@ -91,7 +121,7 @@ public final class ResearchDashboardServer implements Closeable {
                 + "code{color:#f0abfc}#agent{color:#a7f3d0}footer{color:#64748b;margin-top:18px}</style></head><body><main>"
                 + "<h1>BonusGlass Live Circuit</h1><div class='sub' id='circuit'>Connecting…</div>"
                 + "<div class='grid'><section class='card'><div class='muted'>Tracking</div><div class='big' id='tracking'>—</div><div id='vision'></div></section>"
-                + "<section class='card'><div class='muted'>Stream</div><div class='big'><span id='fps'>0</span> fps</div><div id='latency'></div></section>"
+                + "<section class='card'><div class='muted'>Stream · <span id='mode'>CV ON</span></div><div class='big'><span id='fps'>0</span> fps</div><div id='throughput'></div><div id='jitter'></div><div id='stalls'></div><div id='latency'></div><div style='margin-top:10px'><a href='/api/metrics.csv' download style='color:#7dd3fc'>Download metrics CSV</a></div></section>"
                 + "<section class='card'><div class='muted'>Coverage</div><div class='big'><span id='coverage'>0</span>%</div><div class='bar'><div class='fill' id='fill'></div></div></section>"
                 + "<section class='card'><div class='muted'>Observed wire</div><div class='big' id='wire'>None</div><div id='wireConfidence'></div></section></div>"
                 + "<section class='card' style='margin-top:14px'><div class='muted'>Electrical constraints</div><div class='nets' id='nets'></div></section>"
@@ -105,7 +135,7 @@ public final class ResearchDashboardServer implements Closeable {
                 + "edges.forEach((e,i)=>{const a=pos[e.source],b=pos[e.target];if(!a||!b)return;const color=e.state==='CORRECT'?'#34d399':e.state==='INCORRECT'?'#f87171':'#facc15',dash=e.state==='UNKNOWN'?'10 8':'none',my=(a.y+b.y)/2-10-i*8;out=`<path d='M ${a.x} ${a.y} C ${(a.x+b.x)/2} ${a.y}, ${(a.x+b.x)/2} ${b.y}, ${b.x} ${b.y}' fill='none' stroke='${color}' stroke-width='5' stroke-dasharray='${dash}'/><text class='edgeLabel' x='${(a.x+b.x)/2}' y='${my}' text-anchor='middle'>${esc(e.label)}</text>`+out});if(d.wireDetected){out+=`<line class='observed' x1='310' y1='345' x2='590' y2='345'/><circle class='observedNode' cx='310' cy='345' r='10'/><circle class='observedNode' cx='590' cy='345' r='10'/><text class='terminalLabel' x='310' y='375' text-anchor='middle'>${esc(d.endpointA)}</text><text class='terminalLabel' x='590' y='375' text-anchor='middle'>${esc(d.endpointB)}</text><text x='450' y='332' fill='#f9a8d4' text-anchor='middle'>Observed physical wire</text>`}svg.innerHTML=out}"
                 + "async function tick(){try{const d=await fetch('/api/state',{cache:'no-store'}).then(r=>r.json());"
                 + "$('circuit').textContent=d.circuit||'No circuit';$('tracking').textContent=d.trackingState||'WAITING';$('tracking').style.color=d.trackingState==='TRACKING'?'#34d399':'#facc15';"
-                + "$('vision').textContent=`confidence ${Number(d.confidence||0).toFixed(2)} · ${d.holes||0} holes`;$('fps').textContent=Number(d.fps||0).toFixed(1);$('latency').textContent=`CV ${d.processingMs||0} ms`;"
+                + "$('vision').textContent=`confidence ${Number(d.confidence||0).toFixed(2)} · ${d.holes||0} holes`;$('mode').textContent=d.cvEnabled===false?'CV OFF':'CV ON';$('fps').textContent=Number(d.receivedFps||d.fps||0).toFixed(1);$('throughput').textContent=`Application stream ${Number(d.payloadMbps||0).toFixed(2)} Mbps`;$('jitter').textContent=`Arrival jitter ${Number(d.arrivalJitterMs||0).toFixed(1)} ms`;$('stalls').textContent=`Stalls ${d.stalls||0} · ${(Number(d.stallDurationMs||0)/1000).toFixed(2)} s · decoder drops ${d.decoderDrops||0}`;$('latency').textContent=`CV ${d.processingMs||0} ms`;"
                 + "$('coverage').textContent=Math.round((d.coverage||0)*100);$('fill').style.width=`${(d.coverage||0)*100}%`;$('wire').textContent=d.wireDetected?`${d.endpointA} ↔ ${d.endpointB}`:'None';"
                 + "$('wireConfidence').textContent=d.wireDetected?`confidence ${Number(d.wireConfidence||0).toFixed(2)}`:'No physical wire confirmed';"
                 + "$('nets').innerHTML=(d.nets||[]).map(n=>`<div class='net ${n.state==='CORRECT'?'ok':n.state==='INCORRECT'?'bad':''}'><b>${esc(n.label)}</b> · ${esc(n.state)}</div>`).join('');graph(d);$('agent').textContent=d.assistant||'—';}catch(e){}setTimeout(tick,750)}tick();"

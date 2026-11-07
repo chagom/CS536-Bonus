@@ -65,6 +65,9 @@ public final class VisionObservation {
                                               Seen seen, boolean swapResistor, boolean swapLed,
                                               boolean swapButton) {
         ManualObservedCircuitEditor editor = new ManualObservedCircuitEditor(board);
+        int resistorCount = countType(circuit, "RESISTOR");
+        int ledCount = countType(circuit, "LED");
+        int buttonCount = countType(circuit, "PUSH_BUTTON");
         for (ComponentDefinition component : circuit.components) {
             List<TerminalRef> terminals = new ArrayList<>();
             for (TerminalDefinition terminal : component.terminals) {
@@ -72,7 +75,7 @@ public final class VisionObservation {
             }
             switch (component.type) {
                 case "RESISTOR":
-                    if (seen.resistorHoles == null || terminals.size() != 2) {
+                    if (resistorCount != 1 || seen.resistorHoles == null || terminals.size() != 2) {
                         for (TerminalRef t : terminals) editor.markTerminalUnknown(t);
                         break;
                     }
@@ -83,7 +86,7 @@ public final class VisionObservation {
                     editor.placeTerminal(terminals.get(1), holes.get(1));
                     break;
                 case "LED":
-                    if (seen.ledHoles == null || terminals.size() != 2) {
+                    if (ledCount != 1 || seen.ledHoles == null || terminals.size() != 2) {
                         for (TerminalRef t : terminals) editor.markTerminalUnknown(t);
                         break;
                     }
@@ -91,7 +94,8 @@ public final class VisionObservation {
                     editor.placeTerminal(terminals.get(1), seen.ledHoles[swapLed ? 0 : 1]);
                     break;
                 case "PUSH_BUTTON":
-                    if (seen.buttonSideA == null || seen.buttonSideB == null || terminals.size() != 2) {
+                    if (buttonCount != 1 || seen.buttonSideA == null || seen.buttonSideB == null
+                            || terminals.size() != 2) {
                         for (TerminalRef t : terminals) editor.markTerminalUnknown(t);
                         break;
                     }
@@ -120,5 +124,13 @@ public final class VisionObservation {
         int index = 0;
         for (String[] jumper : seen.jumpers) editor.addWire("jumper" + (++index), jumper[0], jumper[1]);
         return editor.build();
+    }
+
+    private static int countType(CircuitDefinition circuit, String type) {
+        int count = 0;
+        for (ComponentDefinition component : circuit.components) {
+            if (type.equals(component.type)) count++;
+        }
+        return count;
     }
 }

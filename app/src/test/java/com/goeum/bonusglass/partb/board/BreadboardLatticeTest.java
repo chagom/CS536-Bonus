@@ -13,6 +13,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class BreadboardLatticeTest {
+    @org.junit.Test public void supplyLeadsTakeTheLineOfTheirPolarity() {
+        org.junit.Assert.assertEquals("RJ1:2", BreadboardLattice.supplyRailHole("RJ2:2", true));
+        org.junit.Assert.assertEquals("RJ2:3", BreadboardLattice.supplyRailHole("RJ1:3", false));
+        org.junit.Assert.assertEquals("RA2:9", BreadboardLattice.supplyRailHole("RA1:9", true));
+        org.junit.Assert.assertEquals("RA1:9", BreadboardLattice.supplyRailHole("RA2:9", false));
+    }
+
     /** Recorded X3 Pro frame; the user confirmed the resistor leads sit in G15 and I10. */
     private static final String FIXTURE = "/lattice/resistor_g15_i10.json";
 

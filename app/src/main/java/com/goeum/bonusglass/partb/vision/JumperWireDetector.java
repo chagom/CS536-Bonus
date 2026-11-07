@@ -57,11 +57,12 @@ public final class JumperWireDetector {
     private final java.util.ArrayDeque<java.util.Set<String>> recentFrames = new java.util.ArrayDeque<>();
     private static final int MISSES_BEFORE_CLEAR = 4;
     private static final int MAX_WIRES = 6;
+    private static final double MAX_WIRE_GAP_PITCHES = 2.5, MIN_CONTINUATION = .85;
     private static final double RESISTOR_BODY_MAX_PITCHES = 7;
 
     private final Map<String, Jumper> confirmed = new LinkedHashMap<>();
     private final Map<String, Integer> misses = new LinkedHashMap<>();
-    private static final double BLACK_OF_BOARD_BRIGHTNESS = .35, MIN_BLACK_WIRE_PITCHES = 3.5;
+    private static final double BLACK_OF_BOARD_BRIGHTNESS = .45, MIN_BLACK_WIRE_PITCHES = 3.5;
     // Color votes per wire across frames; the reported color is the most frequent one.
     private final Map<String, Map<String, Integer>> colorVotes = new LinkedHashMap<>();
     private String lastDetail = "";
@@ -98,6 +99,7 @@ public final class JumperWireDetector {
             Core.inRange(hsv, new Scalar(0, 0, 0),
                     new Scalar(180, 255, brightness.val[2] * BLACK_OF_BOARD_BRIGHTNESS), mask);
             collectWires(mask, hsv, lattice, "black", seen, detail);
+            mergeBrokenWires(seen, lattice);
             lastDetail = detail.length() == 0 ? "no jumper" : detail.toString().trim();
         } finally {
             canonical.release();
@@ -135,6 +137,46 @@ public final class JumperWireDetector {
         labels.release();
         stats.release();
         centroids.release();
+    }
+
+    /**
+     * Glare or a part can split one wire into two blobs. Two pieces of one color are the same
+     * wire when they nearly touch and continue each other: their far ends are about as far
+     * apart as the pieces are long together. Parallel wires fail this test.
+     */
+    private static void mergeBrokenWires(List<Jumper> wires, BreadboardLattice lattice) {
+        for (int i = 0; i < wires.size(); i++) {
+            for (int j = wires.size() - 1; j > i; j--) {
+                Jumper merged = joined(wires.get(i), wires.get(j), lattice);
+                if (merged == null) continue;
+                wires.set(i, merged);
+                wires.remove(j);
+                j = wires.size();   // the longer wire may now reach another piece
+            }
+        }
+    }
+
+    private static Jumper joined(Jumper a, Jumper b, BreadboardLattice lattice) {
+        if (!a.color.equals(b.color)) return null;
+        double lengthA = pieceLength(a, lattice), lengthB = pieceLength(b, lattice);
+        for (int endA = 0; endA < 2; endA++) {
+            for (int endB = 0; endB < 2; endB++) {
+                if (lattice.pitchDistance(end(a, endA), end(b, endB)) > MAX_WIRE_GAP_PITCHES) continue;
+                float[] farA = end(a, 1 - endA), farB = end(b, 1 - endB);
+                if (lattice.pitchDistance(farA, farB) < (lengthA + lengthB) * MIN_CONTINUATION) continue;
+                return new Jumper(endA == 0 ? a.holeB : a.holeA, endB == 0 ? b.holeB : b.holeA,
+                        new float[]{farA[0], farA[1], farB[0], farB[1]}, a.color);
+            }
+        }
+        return null;
+    }
+
+    private static float[] end(Jumper wire, int which) {
+        return new float[]{wire.framePoints[which * 2], wire.framePoints[which * 2 + 1]};
+    }
+
+    private static double pieceLength(Jumper wire, BreadboardLattice lattice) {
+        return lattice.pitchDistance(end(wire, 0), end(wire, 1));
     }
 
     /** Clears a disk around each excluded point (the resistor body sits between its leads). */

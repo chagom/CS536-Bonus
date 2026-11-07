@@ -44,6 +44,7 @@ import com.goeum.bonusglass.agent.BoardSnapshot;
 import com.goeum.bonusglass.agent.PartsReport;
 import com.goeum.bonusglass.agent.ScanTriggerPolicy;
 import com.goeum.bonusglass.partb.dashboard.ResearchDashboardServer;
+import com.goeum.bonusglass.partb.metrics.StreamMetrics;
 import com.goeum.bonusglass.partb.vision.BoardActivityMeter;
 import com.goeum.bonusglass.partb.calibration.DisplayCalibration;
 import com.goeum.bonusglass.partb.transport.GlassesDisplayClient;
@@ -65,6 +66,8 @@ import com.goeum.bonusglass.partb.vision.PlanarBreadboardTracker;
 import com.goeum.bonusglass.partb.vision.WireEndpointDetector;
 import com.goeum.bonusglass.partb.vision.ResistorLeadDetector;
 import com.goeum.bonusglass.partb.board.BreadboardLattice;
+import com.goeum.bonusglass.partb.board.FootprintSelector;
+import com.goeum.bonusglass.partb.observation.SightingMemory;
 import com.goeum.bonusglass.partb.observation.VisionObservation;
 import com.goeum.bonusglass.partb.vision.PowerLeadDetector;
 import com.goeum.bonusglass.partb.vision.JumperWireDetector;
@@ -130,6 +133,20 @@ public class MainActivity extends AppCompatActivity {
     // Parts already spoken about this session; later sightings only tick the checklist.
     private final java.util.Set<String> announcedParts = new java.util.HashSet<>();
     private int announcedJumperCount;
+    // What the checklist and the model are told; the overlay draws only the current sightings,
+    // because a remembered position no longer matches the picture once the camera moves.
+    private final SightingMemory<ResistorDetectionResult> resistorMemory =
+            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
+    private final SightingMemory<FootprintSelector.Led> ledMemory =
+            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
+    private final SightingMemory<FootprintSelector.Button> buttonMemory =
+            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
+    private final SightingMemory<PowerLeadDetector.Lead> positiveMemory =
+            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
+    private final SightingMemory<PowerLeadDetector.Lead> groundMemory =
+            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
+    private final SightingMemory<JumperWireDetector.Jumper> jumperMemory =
+            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES, MainActivity::sameJumper);
     private volatile PowerLeadDetector.Result latestPower;
     private final com.goeum.bonusglass.partb.board.BreadboardDefinition boardDefinition =
             BreadboardLattice.definition(BOARD_COLUMNS);
@@ -147,9 +164,13 @@ public class MainActivity extends AppCompatActivity {
     private volatile Handler trackingHandler;
     private volatile int trackingGeneration;
     private boolean visionAvailable;
+    private boolean visionAnalysisEnabled = true;
     private volatile double latestStreamFps;
+    private final StreamMetrics streamMetrics = new StreamMetrics();
     private ResearchDashboardServer dashboardServer;
     private static final long TRACKING_SAMPLE_INTERVAL_MS = 250L;
+    // Frames with a fitted hole grid, about 20 seconds at the measured analysis rate.
+    private static final int FORGET_AFTER_UNSEEN_FRAMES = 30;
     private volatile AssemblyAgent agent;
     private final ScanTriggerPolicy scanTriggers = new ScanTriggerPolicy();
     private final BoardActivityMeter activityMeter = new BoardActivityMeter();
@@ -194,6 +215,7 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         visionAvailable = OpenCVLoader.initLocal();
+        visionAnalysisEnabled = !getIntent().getBooleanExtra("disable_vision", false);
         Log.i("BoardTracker", "OpenCV initialized=" + visionAvailable);
         narrator = new VoiceNarrator(this);
         setContentView(R.layout.activity_main);
@@ -238,6 +260,7 @@ public class MainActivity extends AppCompatActivity {
             latestJumpers = new ArrayList<>();
             partDetector.reset();
             latestParts = null;
+            forgetSightings();
         });
         findViewById(R.id.calibrationOkButton).setOnClickListener(view -> confirmCalibrationPoint());
         findViewById(R.id.calibrationCancelButton).setOnClickListener(view -> finishCalibration(false));
@@ -318,6 +341,7 @@ public class MainActivity extends AppCompatActivity {
             latestWireDetection = null;
             latestResistorDetection = null;
             lastNarratedWire = "";
+            forgetSightings();
             // Reset starts a new round: parts may be announced again.
             announcedParts.clear();
             announcedJumperCount = 0;
@@ -497,6 +521,7 @@ public class MainActivity extends AppCompatActivity {
             Surface decoderSurface = null;
 
             try {
+                streamMetrics.reset();
                 c = (HttpURLConnection) url.openConnection();
                 c.setConnectTimeout(5000);
                 c.setReadTimeout(15000);
@@ -551,7 +576,9 @@ public class MainActivity extends AppCompatActivity {
                     h264Decoder = decoder;
                 }
 
-                startBoardTracking(session, decoderSurface, width, height);
+                if (visionAnalysisEnabled) {
+                    startBoardTracking(session, decoderSurface, width, height);
+                }
 
                 final String connectedName = reportedName;
                 runOnUiThread(() -> {
@@ -579,7 +606,11 @@ public class MainActivity extends AppCompatActivity {
                         byte[] packet = new byte[size];
                         input.readFully(packet);
 
-                        if (decoder.queuePacket(packet, presentationTimeUs, flags)) {
+                        boolean videoFrame = (flags & android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0;
+                        boolean decoded = decoder.queuePacket(packet, presentationTimeUs, flags);
+                        streamMetrics.record(size + 16, presentationTimeUs, videoFrame, decoded,
+                                SystemClock.elapsedRealtimeNanos());
+                        if (decoded && videoFrame) {
                             count++;
                             fpsWindowFrames++;
                         }
@@ -601,6 +632,7 @@ public class MainActivity extends AppCompatActivity {
                                             displayedCount,
                                             fps
                                     ));
+                                    updateDashboard();
                                 }
                             });
                         }
@@ -660,6 +692,7 @@ public class MainActivity extends AppCompatActivity {
     private void disconnect() {
         connectionId++;
         latestStreamFps = 0;
+        streamMetrics.reset();
         guidanceTransport = null;
         stopBoardTracking();
 
@@ -800,6 +833,7 @@ public class MainActivity extends AppCompatActivity {
                             PartBodyDetector.Result parts = partDetector.detect(sample, lattice, taken,
                                     holeChanges);
                             latestParts = parts;
+                            rememberSightings(lattice != null, resistorResult, power, jumpers, parts);
                             stages[4] = SystemClock.elapsedRealtime();
                             Log.i("FrameTiming", String.format(Locale.US,
                                     "tracker=%d grid=%d resistor=%d power=%d jumper=%d parts=%d ms",
@@ -924,24 +958,20 @@ public class MainActivity extends AppCompatActivity {
      */
     private void updateCircuitProgress() {
         VisionObservation.Seen seen = new VisionObservation.Seen();
-        ResistorDetectionResult resistor = latestResistorDetection;
-        if (resistor != null && resistor.detected) {
-            seen.resistorHoles = new String[]{resistor.terminalA, resistor.terminalB};
-        }
-        PowerLeadDetector.Result power = latestPower;
-        if (power != null && power.positive != null) seen.positiveRailHole = power.positive.railHole;
-        if (power != null && power.ground != null) seen.groundRailHole = power.ground.railHole;
-        List<JumperWireDetector.Jumper> jumpers = latestJumpers;
+        ResistorDetectionResult resistor = resistorMemory.current();
+        if (resistor != null) seen.resistorHoles = new String[]{resistor.terminalA, resistor.terminalB};
+        PowerLeadDetector.Lead positive = positiveMemory.current(), ground = groundMemory.current();
+        if (positive != null) seen.positiveRailHole = positive.railHole;
+        if (ground != null) seen.groundRailHole = ground.railHole;
+        List<JumperWireDetector.Jumper> jumpers = jumperMemory.all();
         for (JumperWireDetector.Jumper j : jumpers) seen.jumpers.add(new String[]{j.holeA, j.holeB});
-        PartBodyDetector.Result parts = latestParts;
-        if (parts != null && parts.led != null) seen.ledHoles = new String[]{parts.led.holeA, parts.led.holeB};
-        if (parts != null && parts.button != null) {
-            seen.buttonSideA = parts.button.sideA;
-            seen.buttonSideB = parts.button.sideB;
-        }
-        boardTrackingOverlay.setParts(parts);
-        boardTrackingOverlay.setPowerLeads(power);
-        boardTrackingOverlay.setJumpers(jumpers);
+        // LED and button legs hide under their bodies, so their holes are only guesses. They stay
+        // out of the circuit check: their connections read UNKNOWN, never falsely done or wrong.
+        FootprintSelector.Led led = ledMemory.current();
+        FootprintSelector.Button button = buttonMemory.current();
+        boardTrackingOverlay.setParts(latestParts);
+        boardTrackingOverlay.setPowerLeads(latestPower);
+        boardTrackingOverlay.setJumpers(latestJumpers);
         VisionObservation.Outcome outcome;
         try {
             outcome = VisionObservation.evaluate(activeCircuit, boardDefinition, seen);
@@ -954,30 +984,37 @@ public class MainActivity extends AppCompatActivity {
                 "Coverage · %.0f%% · %d done · %d missing · %d unknown · %d incorrect",
                 e.coverage * 100, e.satisfied.size(), e.missing.size(), e.unknown.size(),
                 e.incorrect.size()));
-        // Checklist of parts: found parts are ticked, and spoken about only once (below).
+        // Only the controlled LED scenarios have a calibrated camera-to-component profile.
+        // New scenario definitions remain honest UNKNOWNs until their own multi-part detectors exist.
+        boolean controlledLedProfile = "led-button".equals(activeCircuit.id)
+                || "led-basic-mvp".equals(activeCircuit.id);
         StringBuilder text = new StringBuilder("Parts on the board\n");
-        text.append(check(seen.resistorHoles != null)).append("Resistor")
-                .append(seen.resistorHoles == null ? "" : " · " + seen.resistorHoles[0] + "–"
-                        + seen.resistorHoles[1]).append('\n');
-        // Leg holes of tall parts are estimates, so only their rough place is shown.
-        text.append(check(seen.ledHoles != null)).append("Red LED")
-                .append(seen.ledHoles == null ? "" : " · around column " + columnOf(seen.ledHoles[0]))
-                .append('\n');
-        text.append(check(seen.buttonSideA != null)).append("Push button")
-                .append(seen.buttonSideA == null ? "" : " · around column " + columnOf(seen.buttonSideA[0]))
-                .append('\n');
-        text.append(check(seen.positiveRailHole != null)).append("Red +5V wire")
-                .append(seen.positiveRailHole == null ? "" : " · rail " + seen.positiveRailHole.split(":")[0])
-                .append('\n');
-        text.append(check(seen.groundRailHole != null)).append("Black GND wire")
-                .append(seen.groundRailHole == null ? "" : " · rail " + seen.groundRailHole.split(":")[0])
-                .append('\n');
-        if (jumpers.isEmpty()) {
-            text.append(check(false)).append("Jumper wires").append('\n');
-        }
-        for (JumperWireDetector.Jumper j : jumpers) {
-            text.append(check(true)).append(capitalize(j.color)).append(" wire · ").append(j.holeA)
-                    .append("–").append(j.holeB).append('\n');
+        if (controlledLedProfile) {
+            text.append(check(seen.resistorHoles != null)).append("Resistor")
+                    .append(resistor == null ? "" : " · around columns " + columnOf(resistor.terminalA)
+                            + "–" + columnOf(resistor.terminalB)).append('\n');
+            // Leg holes of these parts are estimates, so only their rough place is shown.
+            text.append(check(led != null)).append("Red LED")
+                    .append(led == null ? "" : " · around column " + columnOf(led.holeA))
+                    .append('\n');
+            text.append(check(button != null)).append("Push button")
+                    .append(button == null ? "" : " · around column " + columnOf(button.sideA[0]))
+                    .append('\n');
+            text.append(check(seen.positiveRailHole != null)).append("Red +5V wire")
+                    .append(seen.positiveRailHole == null ? "" : " · rail " + seen.positiveRailHole.split(":")[0])
+                    .append('\n');
+            text.append(check(seen.groundRailHole != null)).append("Black GND wire")
+                    .append(seen.groundRailHole == null ? "" : " · rail " + seen.groundRailHole.split(":")[0])
+                    .append('\n');
+            if (jumpers.isEmpty()) text.append(check(false)).append("Jumper wires\n");
+            for (JumperWireDetector.Jumper j : jumpers) {
+                text.append(check(true)).append(capitalize(j.color)).append(" wire · ").append(j.holeA)
+                        .append("–").append(j.holeB).append('\n');
+            }
+        } else {
+            for (ComponentDefinition component : activeCircuit.components) {
+                text.append("○ ").append(component.label).append(" · visual profile not configured\n");
+            }
         }
         text.append("\nConnections\n");
         for (com.goeum.bonusglass.partb.circuit.ReferenceNet net : activeCircuit.referenceNets) {
@@ -993,26 +1030,57 @@ public class MainActivity extends AppCompatActivity {
 
         // Speak about each part once per session. Positions settle and flicker by a hole now
         // and then; that only updates the checklist, it is never re-announced.
-        if (jumpers.size() > announcedJumperCount) {
+        if (controlledLedProfile && jumpers.size() > announcedJumperCount) {
             announcedJumperCount = jumpers.size();
             JumperWireDetector.Jumper j = jumpers.get(jumpers.size() - 1);
             narrator.speak("jumper-" + announcedJumperCount, "I see a " + j.color + " wire from "
                     + j.holeA + " to " + j.holeB + ".");
         }
-        if (seen.ledHoles != null && announcedParts.add("led")) {
+        if (controlledLedProfile && led != null && announcedParts.add("led")) {
             narrator.speak("led-found", "I found the LED.");
         }
-        if (seen.buttonSideA != null && announcedParts.add("button")) {
+        if (controlledLedProfile && button != null && announcedParts.add("button")) {
             narrator.speak("button-found", "I found the push button.");
         }
-        if (seen.positiveRailHole != null && announcedParts.add("power+")) {
+        if (controlledLedProfile && seen.positiveRailHole != null && announcedParts.add("power+")) {
             narrator.speak("power-positive", "Red supply wire found on rail "
                     + seen.positiveRailHole.split(":")[0] + ".");
         }
-        if (seen.groundRailHole != null && announcedParts.add("power-")) {
+        if (controlledLedProfile && seen.groundRailHole != null && announcedParts.add("power-")) {
             narrator.speak("power-ground", "Black ground wire found on rail "
                     + seen.groundRailHole.split(":")[0] + ".");
         }
+    }
+
+    /** Runs on the tracking thread. Without a fitted grid, nothing can be said about any part. */
+    private void rememberSightings(boolean gridFitted, ResistorDetectionResult resistor,
+                                   PowerLeadDetector.Result power,
+                                   List<JumperWireDetector.Jumper> jumpers,
+                                   PartBodyDetector.Result parts) {
+        // While its body is in view but the holes are unclear, the resistor is still there.
+        resistorMemory.update(resistor != null && resistor.detected ? resistor : null,
+                gridFitted && !resistorDetector.sawBodyLastFrame());
+        positiveMemory.update(power.positive, gridFitted);
+        groundMemory.update(power.ground, gridFitted);
+        jumperMemory.update(jumpers, gridFitted);
+        ledMemory.update(parts.led, gridFitted);
+        buttonMemory.update(parts.button, gridFitted);
+    }
+
+    private void forgetSightings() {
+        resistorMemory.reset();
+        positiveMemory.reset();
+        groundMemory.reset();
+        jumperMemory.reset();
+        ledMemory.reset();
+        buttonMemory.reset();
+    }
+
+    /** The same wire can read one hole off from frame to frame. */
+    private static boolean sameJumper(JumperWireDetector.Jumper a, JumperWireDetector.Jumper b) {
+        if (!a.color.equals(b.color)) return false;
+        return (SightingMemory.holesAdjacent(a.holeA, b.holeA) && SightingMemory.holesAdjacent(a.holeB, b.holeB))
+                || (SightingMemory.holesAdjacent(a.holeA, b.holeB) && SightingMemory.holesAdjacent(a.holeB, b.holeA));
     }
 
     private static String columnOf(String hole) {
@@ -1519,17 +1587,14 @@ public class MainActivity extends AppCompatActivity {
                                           WireDetectionResult wireResult) {
         boolean tracked = result.hasReliablePose();
         List<String> jumperText = new ArrayList<>();
-        for (JumperWireDetector.Jumper j : latestJumpers) {
+        for (JumperWireDetector.Jumper j : jumperMemory.all()) {
             jumperText.add(j.color + " " + j.holeA + "-" + j.holeB);
         }
-        ResistorDetectionResult resistor = latestResistorDetection;
-        PartBodyDetector.Result parts = latestParts;
-        PowerLeadDetector.Result power = latestPower;
+        ResistorDetectionResult resistor = resistorMemory.current();
         String partsReport = PartsReport.describe(jumperText,
-                resistor != null && resistor.detected
-                        ? new String[]{resistor.terminalA, resistor.terminalB} : null,
-                parts != null && parts.led != null, parts != null && parts.button != null,
-                power == null ? null : power.summary());
+                resistor == null ? null : new String[]{resistor.terminalA, resistor.terminalB},
+                ledMemory.current() != null, buttonMemory.current() != null,
+                PowerLeadDetector.summary(positiveMemory.current(), groundMemory.current()));
         byte[] jpeg = tracked
                 ? BoardActivityMeter.rectifiedJpeg(sample, result.outlineOrBoard(),
                 AGENT_IMAGE_WIDTH, AGENT_IMAGE_HEIGHT)
@@ -1651,7 +1716,16 @@ public class MainActivity extends AppCompatActivity {
             root.put("holes", tracking == null || tracking.holeCenters == null
                     ? 0 : tracking.holeCenters.length / 2);
             root.put("processingMs", tracking == null ? 0 : tracking.processingTimeMs);
+            root.put("cvEnabled", visionAnalysisEnabled);
             root.put("fps", latestStreamFps);
+            StreamMetrics.Snapshot stream = streamMetrics.snapshot();
+            root.put("receivedFps", stream.receivedFps);
+            root.put("payloadMbps", stream.payloadMbps);
+            root.put("arrivalJitterMs", stream.arrivalJitterMs);
+            root.put("stalls", stream.stalls);
+            root.put("stallDurationMs", stream.stallDurationMs);
+            root.put("decoderDrops", stream.decoderDrops);
+            root.put("receivedFrames", stream.receivedFrames);
             // Electrical coverage stays zero until vision assigns component terminals to holes.
             root.put("coverage", 0.0);
             root.put("assistant", assistantMessage == null ? "Waiting for session state."

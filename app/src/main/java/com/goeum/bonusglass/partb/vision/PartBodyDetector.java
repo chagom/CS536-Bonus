@@ -44,16 +44,27 @@ public final class PartBodyDetector {
 
     private static final int PITCH = 16;
     private static final double MARGIN = 1.5;
+    // An LED often leans past row A or J, so the view reaches over the rails in that direction.
+    private static final double ROW_MARGIN = 5.5;
+    // Pixels: wider than a wire, so opening the red mask leaves only the LED's dome.
+    private static final int WIRE_REMOVING_KERNEL = 13;
     private static final int CONFIRM = 3, WINDOW = 6;
     // Heights (in hole pitches) of what the camera sees, used to undo the viewing-angle shift:
     // the top of a 6 mm push button, and an LED dome. The LED's legs bend, so its dome sits far
-    // lower than the leg length; this value was measured on the recorded board (A18-C18).
-    private static final double LED_DOME_HEIGHT = .8, BUTTON_TOP_HEIGHT = 2.0;
+    // lower than the leg length. Both values were measured on the recordings.
+    private static final double LED_DOME_HEIGHT = .8, BUTTON_TOP_HEIGHT = .7;
     // What the camera can recognize on a small button is its round black plunger: the square
     // body is light-colored and blends into the board. The body side is fixed by the part.
     private static final double BUTTON_BODY_SIDE = 2.5;
-    private static final double PLUNGER_MIN_AREA = .8, PLUNGER_MAX_AREA = 2.6, PLUNGER_MAX_ASPECT = 1.45;
-    private static final double PLUNGER_MIN_FILL = .6, DARK_OF_BOARD_BRIGHTNESS = .6;
+    // Measured on the recordings: the plunger shows as about .4 to 1 square pitch, and it is the
+    // roundness that separates it from shadows and the gaps between fingers.
+    private static final double PLUNGER_MIN_AREA = .4, PLUNGER_MAX_AREA = 2.6, PLUNGER_MAX_ASPECT = 1.9;
+    private static final double PLUNGER_MIN_FILL = .6, PLUNGER_MIN_ROUNDNESS = .7;
+    // Video blur lightens the small plunger. Its shadow can also merge with it, which a stricter
+    // darkness separates, so several levels are tried in turn.
+    private static final double[] DARK_OF_BOARD_BRIGHTNESS = {.7, .6, .5};
+    // The body spans three columns, so its center cannot sit over the first or last column.
+    private static final double PLUNGER_EDGE_COLUMNS = 1.2;
 
     private final Voter<FootprintSelector.Led> leds = new Voter<>();
     private final Voter<FootprintSelector.Button> buttons = new Voter<>();
@@ -84,6 +95,8 @@ public final class PartBodyDetector {
             Core.inRange(hsv, new Scalar(170, 100, 60), new Scalar(180, 255, 255), upper);
             Core.bitwise_or(red, upper, red);
             upper.release();
+            Imgproc.morphologyEx(red, red, Imgproc.MORPH_OPEN, Imgproc.getStructuringElement(
+                    Imgproc.MORPH_ELLIPSE, new Size(WIRE_REMOVING_KERNEL, WIRE_REMOVING_KERNEL)));
             Blob dome = bestBlob(red, 1.0, 10, 2.2, 0);
             red.release();
             FootprintSelector.Led led = null;
@@ -91,7 +104,9 @@ public final class PartBodyDetector {
                 // Leg holes barely change when a leg goes in; the dome is what changes, and it
                 // stands above the legs, so locate the legs under the dome's corrected base.
                 double[] base = lattice.baseOf(dome.column, dome.row, LED_DOME_HEIGHT);
-                led = FootprintSelector.led(base[0], base[1], lattice.columns, blocked);
+                // A leaning dome can be past the outermost row, but its legs are in the holes.
+                double legRow = Math.max(0, Math.min(11, base[1]));
+                led = FootprintSelector.led(base[0], legRow, lattice.columns, blocked);
                 detail.append(String.format(Locale.US, "red dome at %.1f/%.1f (base %.1f/%.1f)",
                         dome.column, dome.row, base[0], base[1]));
                 ledPoint = lattice.framePoint(dome.column, dome.row);
@@ -104,18 +119,18 @@ public final class PartBodyDetector {
             List<Mat> channels = new ArrayList<>();
             Core.split(hsv, channels);
             MatOfDouble mean = new MatOfDouble(), deviation = new MatOfDouble();
-            Core.meanStdDev(channels.get(2), mean, deviation);
-            double dark = mean.get(0, 0)[0] * DARK_OF_BOARD_BRIGHTNESS;
+            Mat boardValues = channels.get(2).rowRange(boardRows(hsv));
+            Core.meanStdDev(boardValues, mean, deviation);
+            boardValues.release();
+            double boardBrightness = mean.get(0, 0)[0];
             mean.release();
             deviation.release();
             for (Mat channel : channels) channel.release();
-            Mat plungerMask = new Mat(), blue = new Mat();
-            Core.inRange(hsv, new Scalar(0, 0, 0), new Scalar(180, 255, dark), plungerMask);
+            Mat blue = new Mat();
             Core.inRange(hsv, new Scalar(95, 120, 60), new Scalar(125, 255, 255), blue);
-            Blob plunger = roundestBlob(plungerMask, PLUNGER_MIN_AREA, PLUNGER_MAX_AREA,
-                    PLUNGER_MAX_ASPECT, PLUNGER_MIN_FILL);
+            keepBoardRows(blue);
+            Blob plunger = findPlunger(hsv, boardBrightness, lattice.columns);
             Blob cap = bestBlob(blue, 8, 40, 1.5, .6);
-            plungerMask.release();
             blue.release();
             Blob body = cap != null ? cap : plunger;
             FootprintSelector.Button button = null;
@@ -140,21 +155,53 @@ public final class PartBodyDetector {
         }
     }
 
+    /** Image rows of the terminal area, without the extra reach used for the LED. */
+    private static org.opencv.core.Range boardRows(Mat image) {
+        int extra = (int) ((ROW_MARGIN - MARGIN) * PITCH);
+        return new org.opencv.core.Range(extra, image.rows() - extra);
+    }
+
+    private static void keepBoardRows(Mat mask) {
+        org.opencv.core.Range rows = boardRows(mask);
+        Imgproc.rectangle(mask, new Point(0, 0), new Point(mask.cols(), rows.start), new Scalar(0), -1);
+        Imgproc.rectangle(mask, new Point(0, rows.end), new Point(mask.cols(), mask.rows()), new Scalar(0), -1);
+    }
+
+    private static Blob findPlunger(Mat hsv, double boardBrightness, int columns) {
+        Mat mask = new Mat();
+        try {
+            for (double share : DARK_OF_BOARD_BRIGHTNESS) {
+                Core.inRange(hsv, new Scalar(0, 0, 0), new Scalar(180, 255, boardBrightness * share), mask);
+                int left = (int) ((PLUNGER_EDGE_COLUMNS + MARGIN) * PITCH);
+                int right = (int) ((columns - PLUNGER_EDGE_COLUMNS + 1 + MARGIN) * PITCH);
+                Imgproc.rectangle(mask, new Point(0, 0), new Point(left, mask.rows()), new Scalar(0), -1);
+                Imgproc.rectangle(mask, new Point(right, 0), new Point(mask.cols(), mask.rows()), new Scalar(0), -1);
+                keepBoardRows(mask);
+                Blob plunger = roundestBlob(mask, PLUNGER_MIN_AREA, PLUNGER_MAX_AREA,
+                        PLUNGER_MAX_ASPECT, PLUNGER_MIN_FILL);
+                if (plunger != null) return plunger;
+            }
+            return null;
+        } finally {
+            mask.release();
+        }
+    }
+
     /**
      * Largest blob within the size range (in square pitches) that is compact enough.
      * @param minFill blob area over its bounding box area (squares fill it, rings do not)
      */
     private static Blob bestBlob(Mat mask, double minArea, double maxArea, double maxAspect, double minFill) {
-        return pickBlob(mask, minArea, maxArea, maxAspect, minFill, false);
+        return pickBlob(mask, minArea, maxArea, maxAspect, minFill, 0);
     }
 
     /** Roundest blob instead of the largest: the button's shadow can be larger than its plunger. */
     private static Blob roundestBlob(Mat mask, double minArea, double maxArea, double maxAspect, double minFill) {
-        return pickBlob(mask, minArea, maxArea, maxAspect, minFill, true);
+        return pickBlob(mask, minArea, maxArea, maxAspect, minFill, PLUNGER_MIN_ROUNDNESS);
     }
 
     private static Blob pickBlob(Mat mask, double minArea, double maxArea, double maxAspect,
-                                 double minFill, boolean preferRound) {
+                                 double minFill, double minRoundness) {
         Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN,
                 Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(5, 5)));
         List<MatOfPoint> contours = new ArrayList<>();
@@ -176,10 +223,13 @@ public final class PartBodyDetector {
             double shortSide = Math.max(1, Math.min(rect.size.width, rect.size.height));
             if (longSide / shortSide > maxAspect) continue;
             if (area / (rect.size.width * rect.size.height + 1e-6) < minFill) continue;
-            double score = preferRound ? 4 * Math.PI * area / Math.max(1, perimeter * perimeter) : area;
+            double roundness = 4 * Math.PI * area / Math.max(1, perimeter * perimeter);
+            if (roundness < minRoundness) continue;
+            // Zero means "any shape", where the largest wins; otherwise the roundest does.
+            double score = minRoundness > 0 ? roundness : area;
             if (score > bestScore) {
                 bestScore = score;
-                best = new Blob(rect.center.x / PITCH - MARGIN, 11 + MARGIN - rect.center.y / PITCH,
+                best = new Blob(rect.center.x / PITCH - MARGIN, 11 + ROW_MARGIN - rect.center.y / PITCH,
                         Math.sqrt(area) / PITCH, area);
             }
         }
@@ -188,13 +238,13 @@ public final class PartBodyDetector {
 
     private static Mat canonical(Bitmap frame, BreadboardLattice lattice) {
         int columns = lattice.columns;
-        double[][] corners = {{-MARGIN, 11 + MARGIN}, {columns + MARGIN, 11 + MARGIN},
-                {columns + MARGIN, -MARGIN}, {-MARGIN, -MARGIN}};
+        double[][] corners = {{-MARGIN, 11 + ROW_MARGIN}, {columns + MARGIN, 11 + ROW_MARGIN},
+                {columns + MARGIN, -ROW_MARGIN}, {-MARGIN, -ROW_MARGIN}};
         Point[] source = new Point[4], target = new Point[4];
         for (int i = 0; i < 4; i++) {
             float[] f = lattice.framePoint(corners[i][0], corners[i][1]);
             source[i] = new Point(f[0] * frame.getWidth(), f[1] * frame.getHeight());
-            target[i] = new Point((corners[i][0] + MARGIN) * PITCH, (11 + MARGIN - corners[i][1]) * PITCH);
+            target[i] = new Point((corners[i][0] + MARGIN) * PITCH, (11 + ROW_MARGIN - corners[i][1]) * PITCH);
         }
         Mat rgba = new Mat(), rgb = new Mat(), output = new Mat();
         Utils.bitmapToMat(frame, rgba);
@@ -202,7 +252,7 @@ public final class PartBodyDetector {
         MatOfPoint2f src = new MatOfPoint2f(source), dst = new MatOfPoint2f(target);
         Mat transform = Imgproc.getPerspectiveTransform(src, dst);
         Imgproc.warpPerspective(rgb, output, transform,
-                new Size((columns + 2 * MARGIN) * PITCH, (11 + 2 * MARGIN) * PITCH),
+                new Size((columns + 2 * MARGIN) * PITCH, (11 + 2 * ROW_MARGIN) * PITCH),
                 Imgproc.INTER_LINEAR, Core.BORDER_CONSTANT, new Scalar(255, 255, 255));
         rgba.release(); rgb.release(); src.release(); dst.release(); transform.release();
         return output;

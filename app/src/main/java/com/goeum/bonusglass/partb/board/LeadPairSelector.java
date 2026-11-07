@@ -109,8 +109,9 @@ public final class LeadPairSelector {
         String occupied = "no baseline";
         if (occupancy != null) {
             double a = occupancy.of(r1, c1), b = occupancy.of(r2, c2);
-            // Both holes must have changed; the weaker one limits the evidence.
-            score = .35 * geometry + .65 * Math.min(a, b);
+            // Both holes changing supports a pair, but hole change flickers with the view and a
+            // lead can hide behind the body, so a well-fitting pair must survive without it.
+            score = .6 * geometry + .4 * Math.min(a, b);
             occupied = String.format(Locale.US, "occupancy %.2f/%.2f", a, b);
         }
         return new Pair(r1, c1, r2, c2, score, String.format(Locale.US,

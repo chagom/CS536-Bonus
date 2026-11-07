@@ -43,9 +43,13 @@ public final class PowerLeadDetector {
             this.detail = detail;
         }
         public String summary() {
-            return "+5V " + (positive == null ? "not seen" : "red wire into " + positive.railHole)
-                    + ", GND " + (ground == null ? "not seen" : "black wire into " + ground.railHole);
+            return PowerLeadDetector.summary(positive, ground);
         }
+    }
+
+    public static String summary(Lead positive, Lead ground) {
+        return "+5V " + (positive == null ? "not seen" : "red wire into " + positive.railHole)
+                + ", GND " + (ground == null ? "not seen" : "black wire into " + ground.railHole);
     }
 
     private static final int PITCH = 12;
@@ -53,6 +57,7 @@ public final class PowerLeadDetector {
     // On-board area: terminal columns and both rails, with a little slack.
     private static final double BOARD_MIN_COLUMN = .2, BOARD_MAX_EXTRA = .8;
     private static final double BOARD_MIN_ROW = -4.5, BOARD_MAX_ROW = 11 + 4.5;
+    private static final double MAX_WIRE_WIDTH_PITCHES = 1.2;
     private static final int CONFIRMATION_FRAMES = 3;
     private static final int MISSES_BEFORE_CLEAR = 4;
 
@@ -78,8 +83,8 @@ public final class PowerLeadDetector {
             Candidate r = offBoardWire(redMask, columns), b = offBoardWire(blackMask, columns);
             redMask.release();
             blackMask.release();
-            Lead positive = red.update(toLead(r, lattice));
-            Lead ground = black.update(toLead(b, lattice));
+            Lead positive = red.update(toLead(r, lattice, true));
+            Lead ground = black.update(toLead(b, lattice, false));
             return new Result(positive, ground, String.format(Locale.US, "red %s, black %s",
                     r == null ? "none" : r.detail, b == null ? "none" : b.detail));
         } finally {
@@ -105,6 +110,9 @@ public final class PowerLeadDetector {
                 int width = (int) stats.get(label, Imgproc.CC_STAT_WIDTH)[0];
                 int height = (int) stats.get(label, Imgproc.CC_STAT_HEIGHT)[0];
                 if (area < PITCH * PITCH * .6 || Math.max(width, height) < PITCH * 2.5) continue;
+                // A lead is thin. A red LED leaning off the board also crosses the edge, but it
+                // is far wider for its length.
+                if (area > Math.max(width, height) * PITCH * MAX_WIRE_WIDTH_PITCHES) continue;
                 Candidate candidate = trace(labels, label, area, columns);
                 if (candidate != null && (best == null || candidate.area > best.area)) best = candidate;
             }
@@ -155,12 +163,16 @@ public final class PowerLeadDetector {
                 && rowPosition >= BOARD_MIN_ROW && rowPosition <= BOARD_MAX_ROW;
     }
 
-    /** Only rail ends count as supply leads (the user plugs supply wires into rails). */
-    private static Lead toLead(Candidate candidate, BreadboardLattice lattice) {
+    /**
+     * Only rail ends count as supply leads (the user plugs supply wires into rails). A lead arcs
+     * above the board, so the camera cannot tell the two adjacent lines of a rail apart: the
+     * side is measured, and the line follows the color convention.
+     */
+    private static Lead toLead(Candidate candidate, BreadboardLattice lattice, boolean positive) {
         if (candidate == null) return null;
         float[] point = lattice.framePoint(candidate.column, candidate.rowPosition);
         String rail = lattice.nearestRailHole(point[0], point[1]);
-        return rail == null ? null : new Lead(rail, point);
+        return rail == null ? null : new Lead(BreadboardLattice.supplyRailHole(rail, positive), point);
     }
 
     private static Mat canonical(Bitmap frame, BreadboardLattice lattice) {

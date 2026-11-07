@@ -51,6 +51,16 @@ public final class BreadboardLattice {
         return apply(latticeToFrame, column, rowPosition);
     }
 
+    /**
+     * The same rail hole on the line that carries the given polarity. As printed on the board in
+     * use, + is the inner line on the J side (RJ1) and the outer line on the A side (RA2).
+     */
+    public static String supplyRailHole(String railHole, boolean positive) {
+        boolean jSide = railHole.startsWith("RJ");
+        String line = jSide ? (positive ? "RJ1" : "RJ2") : (positive ? "RA2" : "RA1");
+        return line + railHole.substring(railHole.indexOf(':'));
+    }
+
     /** Row position (pitches from row A) of row index 0..9. */
     public static double rowPosition(int rowIndex) {
         return ROW_POSITIONS[rowIndex];

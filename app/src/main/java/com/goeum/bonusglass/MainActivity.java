@@ -131,6 +131,8 @@ public class MainActivity extends AppCompatActivity {
     private final com.goeum.bonusglass.partb.vision.OledScreenDetector oledDetector =
             new com.goeum.bonusglass.partb.vision.OledScreenDetector();
     private volatile boolean circuitHasOled;
+    /** The screen state the assistant last heard about, to report changes once. */
+    private com.goeum.bonusglass.partb.vision.OledScreenDetector.State reportedOled;
     private volatile com.goeum.bonusglass.partb.vision.OledScreenDetector.State latestOled =
             com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN;
     private volatile PartBodyDetector.Result latestParts;
@@ -1135,6 +1137,7 @@ public class MainActivity extends AppCompatActivity {
         buttonMemory.reset();
         oledDetector.reset();
         latestOled = com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN;
+        reportedOled = null;
     }
 
     /** The same wire can read one hole off from frame to frame. */
@@ -1608,6 +1611,19 @@ public class MainActivity extends AppCompatActivity {
         long now = SystemClock.elapsedRealtime();
         float activity = activityMeter.update(sample, result);
         String trigger = scanTriggers.onSample(result.hasReliablePose(), activity, now);
+        // A screen that turns on or goes dark is worth a look of its own: going dark after
+        // wiring is the clearest sign of a swapped SDA/SCL pair or missing power.
+        com.goeum.bonusglass.partb.vision.OledScreenDetector.State oled = latestOled;
+        if (oled != com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN
+                && oled != reportedOled) {
+            // A screen that is dark when first seen counts too: with swapped wires it never
+            // lights at all. Another trigger this sample already carries the screen state.
+            reportedOled = oled;
+            if (trigger == null) {
+                trigger = oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.LIT
+                        ? "screen_lit" : "screen_dark";
+            }
+        }
         if (activity >= 0) {
             Log.d("BoardActivity", String.format(Locale.US, "activity=%.1f floor=%.1f",
                     activity, scanTriggers.noiseFloor()));

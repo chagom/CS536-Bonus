@@ -32,6 +32,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from arduino_link import ArduinoLink
 from backends import create_backend
 from prompt import build_system_prompt, limit_speech
 
@@ -55,6 +56,12 @@ class Session:
 sessions = {}
 sessions_lock = threading.Lock()
 backend = create_backend(os.environ.get("MODEL_BACKEND", "dummy"))
+# The Arduino's own wiring self-check (USB serial or Wi-Fi), added to every turn when present.
+# ARDUINO_LINK=off disables it, e.g. for tests.
+arduino = None
+if os.environ.get("ARDUINO_LINK", "on") != "off":
+    arduino = ArduinoLink(os.environ.get("ARDUINO_PORT")).start(
+        int(os.environ.get("ARDUINO_UDP_PORT", "8097")))
 
 
 def validate_turn(body):
@@ -133,6 +140,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(404, {"error": "unknown session"})
                     return
                 save_snapshot_image(body["session_id"], body)
+                if arduino is not None:
+                    body["snapshot"]["arduino"] = arduino.describe()
                 with session.lock:
                     reply = backend.respond(session.system_prompt, session.history, body)
                     reply = normalize_reply(reply, session.circuit)

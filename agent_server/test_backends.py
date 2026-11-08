@@ -5,6 +5,9 @@ import os
 import unittest
 from unittest.mock import patch
 
+# Importing the server must not open the real Arduino port or a network socket.
+os.environ.setdefault("ARDUINO_LINK", "off")
+
 import backends
 import prompt
 import server

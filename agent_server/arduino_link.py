@@ -1,0 +1,142 @@
+"""Reads the Arduino's wiring self-check over USB serial, so the assistant knows what the camera
+cannot see: whether the display answers on I2C and which pin a button press arrives on.
+
+The runner game sketch prints, once a second,
+    STATUS oled=0x3C pin2=up pin12=up        (oled=none when nothing answers)
+and on every press
+    PRESS pin2   /   PRESS pin12
+
+Lines arrive two ways, and both feed the same state:
+- USB serial: the port is found automatically (/dev/cu.usbmodem*) unless ARDUINO_PORT is set,
+  and is opened again after the board is unplugged.
+- Wi-Fi: UDP datagrams on ARDUINO_UDP_PORT (default 8097), one line each, when the sketch has a
+  secrets.h. Only these status lines are accepted; nothing else is read from the network.
+Only Python's standard library is used.
+"""
+
+import socket
+
+import glob
+import logging
+import os
+import termios
+import threading
+import time
+
+log = logging.getLogger("agent_server")
+
+# Seconds without a STATUS line before the board counts as unplugged or unpowered.
+STALE_SECONDS = 3.0
+# How long a press stays worth mentioning.
+PRESS_MEMORY_SECONDS = 30.0
+
+
+class ArduinoLink:
+    def __init__(self, port=None):
+        self.port = port
+        self.lock = threading.Lock()
+        self.last_status_at = None
+        self.oled = None          # "0x3C", "none", or None before the first STATUS
+        self.presses = []         # (time, "pin2" or "pin12")
+        self.source = None        # address of the last Wi-Fi sender
+        self.thread = threading.Thread(target=self._run, name="arduino-link", daemon=True)
+
+    def start(self, udp_port=None):
+        self.thread.start()
+        if udp_port:
+            threading.Thread(target=self._listen_udp, args=(udp_port,), name="arduino-udp",
+                             daemon=True).start()
+        return self
+
+    def _listen_udp(self, port):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):   # lets tools/wifi_check.py listen alongside
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        # Every interface: the Arduino is on the Wi-Fi network, not on this machine.
+        sock.bind(("0.0.0.0", port))
+        log.info("arduino link listening for Wi-Fi reports on UDP %d", port)
+        while True:
+            data, sender = sock.recvfrom(512)
+            line = data.decode(errors="replace").strip()
+            if line.startswith(("STATUS ", "PRESS ")):
+                self.handle_line(line)
+                if self.source != sender[0]:
+                    self.source = sender[0]
+                    log.info("arduino reports arriving over Wi-Fi from %s", sender[0])
+
+    # ---- reading ----
+    def _find_port(self):
+        if self.port:
+            return self.port if os.path.exists(self.port) else None
+        ports = sorted(glob.glob("/dev/cu.usbmodem*"))
+        return ports[0] if ports else None
+
+    def _run(self):
+        while True:
+            port = self._find_port()
+            if not port:
+                time.sleep(1)
+                continue
+            try:
+                self._read(port)
+            except OSError as error:
+                log.info("arduino link closed (%s)", error)
+            time.sleep(1)
+
+    def _read(self, port):
+        fd = os.open(port, os.O_RDONLY | os.O_NOCTTY)
+        try:
+            attrs = termios.tcgetattr(fd)
+            attrs[4] = attrs[5] = termios.B115200
+            attrs[3] &= ~(termios.ICANON | termios.ECHO)
+            attrs[0] = attrs[1] = 0
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            log.info("arduino link reading %s", port)
+            pending = b""
+            while True:
+                chunk = os.read(fd, 256)
+                if not chunk:
+                    raise OSError("port closed")
+                pending += chunk
+                while b"\n" in pending:
+                    line, pending = pending.split(b"\n", 1)
+                    self.handle_line(line.decode(errors="replace").strip())
+        finally:
+            os.close(fd)
+
+    def handle_line(self, line, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            if line.startswith("STATUS "):
+                fields = dict(part.split("=", 1) for part in line.split()[1:] if "=" in part)
+                self.oled = fields.get("oled")
+                self.last_status_at = now
+            elif line.startswith("PRESS "):
+                self.presses.append((now, line.split()[1]))
+                self.presses = [p for p in self.presses if now - p[0] < PRESS_MEMORY_SECONDS]
+
+    # ---- reporting ----
+    def describe(self, now=None):
+        """One line for the model, or None when no self-checking Arduino was ever seen."""
+        now = time.time() if now is None else now
+        with self.lock:
+            if self.last_status_at is None:
+                return None
+            if now - self.last_status_at > STALE_SECONDS:
+                return ("Arduino self-check (USB): no report for {:.0f} s, so the Arduino is "
+                        "unplugged or unpowered".format(now - self.last_status_at))
+            parts = []
+            if self.oled == "none":
+                parts.append("the display does NOT answer on I2C (SDA/SCL swapped or loose, "
+                             "or the display has no power or ground)")
+            elif self.oled:
+                parts.append("the display answers on I2C at {}, so SDA, SCL, power and ground "
+                             "to it are right".format(self.oled))
+            recent = [p for p in self.presses if now - p[0] < PRESS_MEMORY_SECONDS]
+            if recent:
+                parts.append("button presses arrived on " + ", ".join(
+                    "{} {:.0f} s ago".format(pin.replace("pin", "pin "), now - t) for t, pin in recent[-4:]))
+            else:
+                parts.append("no button press in the last {:.0f} s".format(PRESS_MEMORY_SECONDS))
+            return "Arduino self-check (measured on the Arduino itself, reliable): " + "; ".join(parts)

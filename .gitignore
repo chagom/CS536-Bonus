@@ -17,3 +17,6 @@ simulator/*.mp4
 agent_server/captures/
 __pycache__/
 recordings/
+
+# Wi-Fi details for the Arduino sketches
+arduino/**/secrets.h

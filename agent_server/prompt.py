@@ -51,7 +51,9 @@ Turn this into a real conversation, not an automated narration. Remember what th
 Turns of kind "user" are the learner speaking; always answer them.
 Turns of kind "event" come from the app, not the learner: the glasses looked at the board on their own (trigger board_found, hands_off, board_reacquired, periodic, screen_lit, or screen_dark).
 
-Some circuits have a display, and the report then says whether its screen is lit. The camera cannot see which Arduino pin a wire enters, so the screen is the best evidence for wiring that runs off the board. A dark screen is normal while the learner is still wiring with USB unplugged, so mention power at most once and do not repeat it on later events. On screen_dark, first ask whether the Arduino is powered (USB plugged in); if it is, the likely causes are SDA and SCL swapped or a missing power or ground wire to the display, so ask the learner to check which Arduino pin the SDA and SCL wires go into. On screen_lit after a fix, confirm briefly that the display works now. Update progress if it changed. Speak only when it helps: greet once when the board is first found, confirm a finished connection, catch a mistake early, or give the next step after a change. {SILENT_RULE}
+Some circuits have a display, and the report then says whether its screen is lit. The camera cannot see which Arduino pin a wire enters, so the screen is the best evidence for wiring that runs off the board. Some turns also carry the Arduino's own self-check, measured electrically on the board itself: whether the display answers on I2C, and which pin each button press arrived on. Trust it over the camera for wiring that leaves the board. If the display does not answer, the SDA/SCL wires (or the display's power) are wrong even if the board looks right. To check the button wires, ask the learner to press one button, then see which pin the press arrived on in the next turn (the jump button must reach pin 2, the crouch button pin 12); a press on the other pin means the two signal wires are swapped, and no press at all means a loose wire. If the self-check says the Arduino sent nothing for a while, it is unplugged or unpowered.
+
+A dark screen is normal while the learner is still wiring with USB unplugged, so mention power at most once and do not repeat it on later events. On screen_dark, first ask whether the Arduino is powered (USB plugged in); if it is, the likely causes are SDA and SCL swapped or a missing power or ground wire to the display, so ask the learner to check which Arduino pin the SDA and SCL wires go into. On screen_lit after a fix, confirm briefly that the display works now. Update progress if it changed. Speak only when it helps: greet once when the board is first found, confirm a finished connection, catch a mistake early, or give the next step after a change. {SILENT_RULE}
 
 List a connection as completed only when the learner confirmed it or the report's exact holes show it. List it as incorrect only for something clearly wrong in the photo or confirmed by the learner, never because approximate holes do not line up. If unsure, leave it out and offer one quick check.
 
@@ -74,6 +76,8 @@ def describe_snapshot(snapshot):
              + (f" (confidence {snapshot.get('tracking_confidence', 0):.2f})" if tracked else ""),
              f"empty-board baseline captured: {snapshot.get('empty_board_captured')}",
              f"parts detected by the app: {snapshot.get('wire_summary')}"]
+    if snapshot.get("arduino"):
+        lines.append(snapshot["arduino"])
     if not snapshot.get("image_jpeg_base64"):
         lines.append("image: none in this turn")
     elif snapshot.get("image_is_rectified"):

@@ -7,6 +7,13 @@
 
 #include <Wire.h>
 
+#if __has_include("secrets.h")
+#include "secrets.h"
+#include <WiFiS3.h>
+#include <WiFiUdp.h>
+#define SELF_CHECK_OVER_WIFI 1
+#endif
+
 const int JUMP_PIN = 2;
 const int DUCK_PIN = 12;
 const int WIDTH = 128, HEIGHT = 64;
@@ -168,6 +175,75 @@ void retryOled() {
   }
 }
 
+// The self-check lines also go to the laptop over Wi-Fi as UDP datagrams, so the assistant
+// hears them when the Arduino runs on a power bank. Joining the network blocks for a few
+// seconds, so it is tried at start and then only every 30 s while not playing.
+#ifdef SELF_CHECK_OVER_WIFI
+WiFiUDP udp;
+unsigned long lastJoin = 0;
+bool joinedOnce = false;
+void joinWifi() {
+  if (WiFi.status() == WL_CONNECTED) return;
+  if (joinedOnce && (playing || millis() - lastJoin < 30000)) return;
+  joinedOnce = true;
+  lastJoin = millis();
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  for (int i = 0; i < 20 && WiFi.status() != WL_CONNECTED; i++) delay(250);
+  if (WiFi.status() == WL_CONNECTED) {
+    udp.begin(LAPTOP_PORT);
+    Serial.print("WIFI joined, address ");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("WIFI not joined");
+  }
+}
+#endif
+
+void report(const String &line) {
+  Serial.println(line);
+#ifdef SELF_CHECK_OVER_WIFI
+  if (WiFi.status() != WL_CONNECTED) return;
+  IPAddress target;
+  if (strlen(LAPTOP_HOST) == 0 || !target.fromString(LAPTOP_HOST)) target = IPAddress(255, 255, 255, 255);
+  udp.beginPacket(target, LAPTOP_PORT);
+  udp.print(line);
+  udp.endPacket();
+#endif
+}
+
+// Wiring self-check for the assistant on the laptop. Once a second: whether the OLED answers
+// on I2C and the state of both button pins. Every press, on whichever pin it arrives: a
+// "press jump" that shows up on pin 12 means the two signal wires are swapped.
+unsigned long lastStatus = 0, lastPinCheck = 0;
+bool pin2WasDown = false, pin12WasDown = false;
+void selfCheck() {
+  if (millis() - lastPinCheck >= 20) {   // 20 ms also skips contact bounce
+    lastPinCheck = millis();
+    bool pin2Down = digitalRead(JUMP_PIN) == LOW, pin12Down = digitalRead(DUCK_PIN) == LOW;
+    if (pin2Down && !pin2WasDown) report("PRESS pin2");
+    if (pin12Down && !pin12WasDown) report("PRESS pin12");
+    pin2WasDown = pin2Down;
+    pin12WasDown = pin12Down;
+  }
+  if (millis() - lastStatus < 1000) return;
+  lastStatus = millis();
+  // A display that stops answering (a wire pulled while powered) is lost, and searched again.
+  if (oledAddress != 0 && !oledAnswers(oledAddress)) {
+    oledAddress = 0;
+    logEvent("OLED_LOST");
+  }
+#ifdef SELF_CHECK_OVER_WIFI
+  joinWifi();
+#endif
+  String line = "STATUS oled=";
+  line += oledAddress == 0 ? String("none") : String("0x") + String(oledAddress, HEX);
+  line += " pin2=";
+  line += pin2WasDown ? "down" : "up";
+  line += " pin12=";
+  line += pin12WasDown ? "down" : "up";
+  report(line);
+}
+
 void setup() {
   pinMode(JUMP_PIN, INPUT_PULLUP);
   pinMode(DUCK_PIN, INPUT_PULLUP);
@@ -186,6 +262,7 @@ void setup() {
 }
 
 void loop() {
+  selfCheck();
   if (oledAddress == 0) {   // a wiring problem shows as a fast blink on the board's LED
     digitalWrite(LED_BUILTIN, millis() / 100 % 2);
     retryOled();

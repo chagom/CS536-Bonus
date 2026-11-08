@@ -131,6 +131,7 @@ public class MainActivity extends AppCompatActivity {
     private final com.goeum.bonusglass.partb.vision.OledScreenDetector oledDetector =
             new com.goeum.bonusglass.partb.vision.OledScreenDetector();
     private volatile boolean circuitHasOled;
+    private volatile double[] latestOledBox;
     /** The screen state the assistant last heard about, to report changes once. */
     private com.goeum.bonusglass.partb.vision.OledScreenDetector.State reportedOled;
     private volatile com.goeum.bonusglass.partb.vision.OledScreenDetector.State latestOled =
@@ -828,6 +829,7 @@ public class MainActivity extends AppCompatActivity {
                             Log.i("PowerDetector", power.summary() + " | " + power.detail);
                             ResistorDetectionResult knownResistor = resistorResult.detected
                                     ? resistorResult : null;
+                            jumperDetector.setExcludedAreas(partAreas(lattice));
                             List<JumperWireDetector.Jumper> jumpers = jumperDetector.detect(sample,
                                     lattice, knownResistor == null ? null : knownResistor.imageEndpoints);
                             latestJumpers = jumpers;
@@ -851,6 +853,7 @@ public class MainActivity extends AppCompatActivity {
                                 com.goeum.bonusglass.partb.vision.OledScreenDetector.Result oled =
                                         oledDetector.detect(sample, lattice);
                                 latestOled = oled.state;
+                                if (oled.glassBox != null) latestOledBox = oled.glassBox;
                                 Log.i("OledScreen", oled.state + " | " + oled.detail);
                             }
                             rememberSightings(lattice != null, resistorResult, power, jumpers, parts);
@@ -1111,6 +1114,45 @@ public class MainActivity extends AppCompatActivity {
         jumperMemory.update(jumpers, gridFitted);
         ledMemory.update(parts.led, gridFitted);
         buttonMemory.update(parts.buttons, gridFitted);
+    }
+
+    /**
+     * Lattice polygons of part bodies seen in the last frame, which the wire detector must not
+     * read as wires: a large button's black base and a display module.
+     */
+    private List<double[]> partAreas(BreadboardLattice lattice) {
+        List<double[]> areas = new ArrayList<>();
+        if (lattice == null) return areas;   // the wire detector skips frames without a grid
+        // Remembered buttons, not just this frame's: a button missed for a frame still has a body.
+        {
+            for (FootprintSelector.Button b : buttonMemory.all()) {
+                double minC = 1e9, maxC = -1e9, minR = 1e9, maxR = -1e9;
+                for (String[] side : new String[][]{b.sideA, b.sideB}) {
+                    for (String hole : side) {
+                        float[] f = lattice.framePoint(hole);
+                        double[] p = lattice.latticePoint(f[0], f[1]);
+                        minC = Math.min(minC, p[0]); maxC = Math.max(maxC, p[0]);
+                        minR = Math.min(minR, p[1]); maxR = Math.max(maxR, p[1]);
+                    }
+                }
+                // Legs five rows apart belong to a large (12 mm) button, whose body is about
+                // 4.7 pitches square, and its tall cap leans further out in the view (red cap and
+                // black base read as wires up to 3.4 pitches from the center on x3pro-runner-05);
+                // a small one is about 2.5 pitches square.
+                double half = maxR - minR >= 4.5 ? 3.4 : 1.4;
+                double c = (minC + maxC) / 2, r = (minR + maxR) / 2;
+                double hc = Math.max(half, (maxC - minC) / 2 + .3), hr = Math.max(half, (maxR - minR) / 2 + .3);
+                areas.add(new double[]{c - hc, r - hr, c + hc, r - hr, c + hc, r + hr, c - hc, r + hr});
+            }
+        }
+        double[] glass = latestOledBox;
+        if (circuitHasOled && glass != null) {
+            // The module's blue board and pin header reach past the glass.
+            double m = 1.5;
+            areas.add(new double[]{glass[0] - m, glass[1] - m, glass[2] + m, glass[1] - m,
+                    glass[2] + m, glass[3] + m, glass[0] - m, glass[3] + m});
+        }
+        return areas;
     }
 
     private static String describeButtons(List<FootprintSelector.Button> buttons) {

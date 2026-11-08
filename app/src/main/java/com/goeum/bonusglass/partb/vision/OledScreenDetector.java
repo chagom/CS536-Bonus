@@ -32,11 +32,14 @@ public final class OledScreenDetector {
 
     public static final class Result {
         public final State state;
-        /** Board columns covered by the glass, or 0 when not seen. */
+        /** Columns and row positions covered by the glass, or null when it was not seen. */
+        public final double[] glassBox;
         public final double firstColumn, lastColumn;
         public final String detail;
-        Result(State state, double firstColumn, double lastColumn, String detail) {
-            this.state = state; this.firstColumn = firstColumn; this.lastColumn = lastColumn;
+        Result(State state, double[] glassBox, String detail) {
+            this.state = state; this.glassBox = glassBox;
+            this.firstColumn = glassBox == null ? 0 : glassBox[0];
+            this.lastColumn = glassBox == null ? 0 : glassBox[2];
             this.detail = detail;
         }
     }
@@ -63,7 +66,7 @@ public final class OledScreenDetector {
 
     public synchronized Result detect(Bitmap frame, BreadboardLattice lattice) {
         // Without the grid nothing is known about the screen, so the last answer stands.
-        if (lattice == null) return new Result(confirmed, 0, 0, "hole grid not fitted");
+        if (lattice == null) return new Result(confirmed, null, "hole grid not fitted");
         Mat canonical = canonical(frame, lattice), hsv = new Mat(), dark = new Mat();
         try {
             Imgproc.cvtColor(canonical, hsv, Imgproc.COLOR_RGB2HSV);
@@ -91,7 +94,7 @@ public final class OledScreenDetector {
                     Imgproc.MORPH_RECT, new Size(PITCH * .6, PITCH * .6)));
             StringBuilder why = new StringBuilder();
             RotatedRect glass = findGlass(dark, why);
-            if (glass == null) return new Result(vote(State.NOT_SEEN), 0, 0, String.format(Locale.US,
+            if (glass == null) return new Result(vote(State.NOT_SEEN), null, String.format(Locale.US,
                     "no screen glass (plastic %.0f, largest dark %s)", boardBrightness, why));
 
             // Count only inside the glass, shrunk away from its edge: the module's blue board and
@@ -113,7 +116,10 @@ public final class OledScreenDetector {
 
             State seen = litPitches >= LIT_MIN_SQUARE_PITCHES ? State.LIT : State.DARK;
             double first = box.x / (double) PITCH - MARGIN, last = (box.x + box.width) / (double) PITCH - MARGIN;
-            return new Result(vote(seen), first, last, String.format(Locale.US,
+            double top = 11 + ROW_MARGIN - box.y / (double) PITCH;
+            double bottom = 11 + ROW_MARGIN - (box.y + box.height) / (double) PITCH;
+            return new Result(vote(seen), new double[]{first, Math.min(top, bottom), last, Math.max(top, bottom)},
+                    String.format(Locale.US,
                     "glass %.0fx%.0f pitches at columns %.1f-%.1f, %.2f sq pitches lit",
                     Math.max(glass.size.width, glass.size.height) / PITCH,
                     Math.min(glass.size.width, glass.size.height) / PITCH, first, last, litPitches));

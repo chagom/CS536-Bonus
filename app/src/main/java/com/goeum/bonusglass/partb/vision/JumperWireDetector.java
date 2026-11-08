@@ -63,6 +63,20 @@ public final class JumperWireDetector {
     private final Map<String, Jumper> confirmed = new LinkedHashMap<>();
     private final Map<String, Integer> misses = new LinkedHashMap<>();
     private static final double BLACK_OF_BOARD_BRIGHTNESS = .45, MIN_BLACK_WIRE_PITCHES = 3.5;
+    // A black wire from a supply rail to the nearest row is only about 3 pitches long. One end in
+    // a rail is what a shadow or a button's plunger never has, so such a wire may be shorter.
+    private static final double MIN_BLACK_RAIL_WIRE_PITCHES = 2.3;
+
+    /** Areas of known part bodies, as lattice polygons {column, row, column, row, ...}. */
+    private List<double[]> excludedAreas = new ArrayList<>();
+
+    /**
+     * Part bodies found elsewhere (a large button's black base, a display's dark glass and blue
+     * board) look like wires; their areas are left out of the next detections.
+     */
+    public synchronized void setExcludedAreas(List<double[]> areas) {
+        excludedAreas = areas == null ? new ArrayList<>() : new ArrayList<>(areas);
+    }
     // Color votes per wire across frames; the reported color is the most frequent one.
     private final Map<String, Map<String, Integer>> colorVotes = new LinkedHashMap<>();
     private String lastDetail = "";
@@ -91,6 +105,7 @@ public final class JumperWireDetector {
             // The board is white/beige (low saturation); insulation is strongly colored.
             Core.inRange(hsv, new Scalar(0, 110, 70), new Scalar(180, 255, 255), mask);
             if (excludedFramePoints != null) maskOutBody(mask, lattice, excludedFramePoints);
+            maskOutAreas(mask, excludedAreas);
             StringBuilder detail = new StringBuilder();
             collectWires(mask, hsv, lattice, null, seen, detail);
             // Black insulation has no saturation to find; it is much darker than the board.
@@ -98,6 +113,7 @@ public final class JumperWireDetector {
             Scalar brightness = Core.mean(hsv);
             Core.inRange(hsv, new Scalar(0, 0, 0),
                     new Scalar(180, 255, brightness.val[2] * BLACK_OF_BOARD_BRIGHTNESS), mask);
+            maskOutAreas(mask, excludedAreas);
             collectWires(mask, hsv, lattice, "black", seen, detail);
             mergeBrokenWires(seen, lattice);
             lastDetail = detail.length() == 0 ? "no jumper" : detail.toString().trim();
@@ -127,8 +143,9 @@ public final class JumperWireDetector {
             if (fixedColor != null) {
                 // A dark blob this short is the button's plunger and shadow, not a wire.
                 float[] ends = jumper.framePoints;
-                if (lattice.pitchDistance(new float[]{ends[0], ends[1]},
-                        new float[]{ends[2], ends[3]}) < MIN_BLACK_WIRE_PITCHES) continue;
+                boolean toRail = jumper.holeA.startsWith("R") || jumper.holeB.startsWith("R");
+                if (lattice.pitchDistance(new float[]{ends[0], ends[1]}, new float[]{ends[2], ends[3]})
+                        < (toRail ? MIN_BLACK_RAIL_WIRE_PITCHES : MIN_BLACK_WIRE_PITCHES)) continue;
                 jumper = jumper.withColor(fixedColor);
             }
             seen.add(jumper);
@@ -177,6 +194,15 @@ public final class JumperWireDetector {
 
     private static double pieceLength(Jumper wire, BreadboardLattice lattice) {
         return lattice.pitchDistance(end(wire, 0), end(wire, 1));
+    }
+
+    private static void maskOutAreas(Mat mask, List<double[]> areas) {
+        for (double[] area : areas) {
+            if (area.length < 6) continue;
+            Point[] corners = new Point[area.length / 2];
+            for (int i = 0; i < corners.length; i++) corners[i] = toCanonical(area[i * 2], area[i * 2 + 1]);
+            Imgproc.fillConvexPoly(mask, new org.opencv.core.MatOfPoint(corners), new Scalar(0));
+        }
     }
 
     /** Clears a disk around each excluded point (the resistor body sits between its leads). */

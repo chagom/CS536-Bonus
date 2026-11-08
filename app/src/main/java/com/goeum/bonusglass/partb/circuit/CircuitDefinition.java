@@ -43,7 +43,15 @@ public final class CircuitDefinition {
         validateConstraints(this.constraints, componentsById);
     }
 
-    public boolean containsTerminal(TerminalRef terminal) {
+    /** True when the circuit has at least one component of this type, e.g. "RESISTOR". */
+    public boolean hasComponentType(String type) {
+        for (ComponentDefinition component : components) {
+            if (component.type.equals(type)) return true;
+        }
+        return false;
+    }
+
+        public boolean containsTerminal(TerminalRef terminal) {
         ComponentDefinition component = componentsById.get(terminal.componentId);
         return component != null && component.hasTerminal(terminal.terminalId);
     }

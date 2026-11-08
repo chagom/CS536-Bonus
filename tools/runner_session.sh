@@ -5,13 +5,23 @@
 #   tools/runner_session.sh                # next free recordings/x3pro-runner-NN.*
 #   tools/runner_session.sh x3pro-runner-02
 #   NO_UPLOAD=1 tools/runner_session.sh    # the game is already on the Arduino
+#   PLAN=led-button tools/runner_session.sh # the LED and button circuit (sketch led_button)
+#   MOTION=1 ...                           # end with motion, distance and occlusion steps
+#   PREFIX=x3pro-demo-led ...              # recording name prefix
 set -u
 cd "$(dirname "$0")/.."
 
+PLAN="${PLAN:-runner}"
+case "$PLAN" in
+    runner) SKETCH=arduino/runner_game; DEFAULT_PREFIX=x3pro-runner ;;
+    led-button) SKETCH=arduino/led_button; DEFAULT_PREFIX=x3pro-led ;;
+    *) echo "PLAN은 runner 또는 led-button이에요."; exit 1 ;;
+esac
+PREFIX="${PREFIX:-$DEFAULT_PREFIX}"
 NAME="${1:-}"
-if [ -z "$NAME" ]; then   # first unused x3pro-runner-NN
+if [ -z "$NAME" ]; then   # first unused <prefix>-NN
     for n in $(seq -w 1 99); do
-        [ -e "recordings/x3pro-runner-$n.h264stream" ] || { NAME="x3pro-runner-$n"; break; }
+        [ -e "recordings/$PREFIX-$n.h264stream" ] || { NAME="$PREFIX-$n"; break; }
     done
 fi
 GLASSES=A06B4A94816B563
@@ -52,12 +62,12 @@ if [ -z "${NO_UPLOAD:-}" ]; then
         PORT=$("$CLI" board list 2>/dev/null | awk '/renesas_uno|UNO R4/ {print $1; exit}')
         sleep 1
     done
-    say_now "게임을 올리는 중이에요."
-    if "$CLI" compile --fqbn "$FQBN" arduino/runner_game >/dev/null &&
-       "$CLI" upload -p "$PORT" --fqbn "$FQBN" arduino/runner_game; then
-        say_now "게임을 올렸어요. 아두이노 유에스비를 빼고 보드 옆에 두세요."
+    say_now "코드를 올리는 중이에요."
+    if "$CLI" compile --fqbn "$FQBN" "$SKETCH" >/dev/null &&
+       "$CLI" upload -p "$PORT" --fqbn "$FQBN" "$SKETCH"; then
+        say_now "코드를 올렸어요. 아두이노 유에스비를 빼고 보드 옆에 두세요."
     else
-        say_now "게임을 못 올렸어요. 화면을 확인해 주세요."
+        say_now "코드를 못 올렸어요. 화면을 확인해 주세요."
         exit 1
     fi
     press_enter
@@ -75,7 +85,7 @@ if ! kill -0 $CURL 2>/dev/null || [ ! -s "$STREAM" ]; then
     exit 1
 fi
 say_now "녹화를 시작했어요."
-caffeinate -i python3 tools/record_guide.py "$NAME" --plan runner
+caffeinate -i python3 tools/record_guide.py "$NAME" --plan "$PLAN" ${MOTION:+--motion}
 kill $CURL 2>/dev/null
 wait $CURL 2>/dev/null
 echo "저장: $STREAM ($(du -h "$STREAM" | cut -f1))"

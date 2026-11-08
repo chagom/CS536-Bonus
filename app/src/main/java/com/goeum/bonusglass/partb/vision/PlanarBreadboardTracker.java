@@ -40,6 +40,12 @@ public final class PlanarBreadboardTracker {
     // nearby clusters of at least this size are merged back into one board.
     private static final int MIN_MERGE_CLUSTER = 8;
     private static final double MERGE_DISTANCE_SPACINGS = 7.0;
+    // Holes link into one group within this many spacings. Wider links chained the board to an
+    // Arduino lying next to it (its LED matrix and parts look like holes) on x3pro-runner-05.
+    private static final double LINK_SPACINGS = 2.2;
+    // Share of a group's points whose nearest neighbor is about one spacing away. Board pieces
+    // measured .7 to 1, the Arduino's points about .3, so only regular groups are merged back.
+    private static final double MIN_MERGE_REGULARITY = .6;
     // Corners move by a hole or two between frames as edge holes flicker in and out of
     // detection. Damp that jitter hard, but follow real motion (head turns) quickly.
     private static final float JITTER_SPACINGS = 3f;
@@ -367,7 +373,7 @@ public final class PlanarBreadboardTracker {
         Collections.sort(nearest);
         double spacing = nearest.get(nearest.size() / 2);
         if (spacing < 2.0 || spacing > Math.min(width, height) * .06) return null;
-        double linkDistance = spacing * 3.35;
+        double linkDistance = spacing * LINK_SPACINGS;
 
         NeighborGrid linkGrid = gridOf(points, linkDistance);
         boolean[] visited = new boolean[points.size()];
@@ -394,7 +400,7 @@ public final class PlanarBreadboardTracker {
             if (largest == null || component.size() > largest.size()) largest = component;
         }
         if (largest == null) return null;
-        largest = mergeNearbyComponents(largest, components, spacing * MERGE_DISTANCE_SPACINGS);
+        largest = mergeNearbyComponents(largest, components, spacing * MERGE_DISTANCE_SPACINGS, spacing);
         if (largest.size() < MIN_HOLE_COUNT) return null;
 
         double sum = 0, sumSquares = 0;
@@ -411,11 +417,12 @@ public final class PlanarBreadboardTracker {
     }
 
     private static List<Point> mergeNearbyComponents(List<Point> seed, List<List<Point>> components,
-                                                     double mergeDistance) {
+                                                     double mergeDistance, double spacing) {
         List<Point> merged = new ArrayList<>(seed);
         List<List<Point>> remaining = new ArrayList<>();
         for (List<Point> component : components) {
-            if (component != seed && component.size() >= MIN_MERGE_CLUSTER) remaining.add(component);
+            if (component != seed && component.size() >= MIN_MERGE_CLUSTER
+                    && regularity(component, spacing) >= MIN_MERGE_REGULARITY) remaining.add(component);
         }
         boolean grew = true;
         while (grew) {
@@ -428,6 +435,18 @@ public final class PlanarBreadboardTracker {
             }
         }
         return merged;
+    }
+
+    /** Share of points whose nearest neighbor in the group is .8 to 1.25 spacings away. */
+    static double regularity(List<Point> points, double spacing) {
+        if (points.size() < 2) return 0;
+        NeighborGrid grid = gridOf(points, spacing);
+        int regular = 0;
+        for (int i = 0; i < points.size(); i++) {
+            double nearest = grid.nearestDistance(i, spacing * 1.5);
+            if (nearest > spacing * .8 && nearest < spacing * 1.25) regular++;
+        }
+        return regular / (double) points.size();
     }
 
     private static double minimumDistance(List<Point> first, List<Point> second) {

@@ -128,6 +128,11 @@ public class MainActivity extends AppCompatActivity {
     private final PowerLeadDetector powerDetector = new PowerLeadDetector();
     private final JumperWireDetector jumperDetector = new JumperWireDetector();
     private final PartBodyDetector partDetector = new PartBodyDetector();
+    private final com.goeum.bonusglass.partb.vision.OledScreenDetector oledDetector =
+            new com.goeum.bonusglass.partb.vision.OledScreenDetector();
+    private volatile boolean circuitHasOled;
+    private volatile com.goeum.bonusglass.partb.vision.OledScreenDetector.State latestOled =
+            com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN;
     private volatile PartBodyDetector.Result latestParts;
     private volatile List<JumperWireDetector.Jumper> latestJumpers = new ArrayList<>();
     // Parts already spoken about this session; later sightings only tick the checklist.
@@ -140,7 +145,7 @@ public class MainActivity extends AppCompatActivity {
     private final SightingMemory<FootprintSelector.Led> ledMemory =
             new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
     private final SightingMemory<FootprintSelector.Button> buttonMemory =
-            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
+            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES, MainActivity::sameButton);
     private final SightingMemory<PowerLeadDetector.Lead> positiveMemory =
             new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
     private final SightingMemory<PowerLeadDetector.Lead> groundMemory =
@@ -148,6 +153,7 @@ public class MainActivity extends AppCompatActivity {
     private final SightingMemory<JumperWireDetector.Jumper> jumperMemory =
             new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES, MainActivity::sameJumper);
     private volatile PowerLeadDetector.Result latestPower;
+    private volatile boolean circuitHasResistor = true;
     private final com.goeum.bonusglass.partb.board.BreadboardDefinition boardDefinition =
             BreadboardLattice.definition(BOARD_COLUMNS);
     private Button boardOrientationButton;
@@ -277,6 +283,10 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         activeCircuit = circuit;
+        // A detector for a part the circuit does not have can only produce false sightings.
+        circuitHasResistor = circuit.hasComponentType("RESISTOR");
+        partDetector.setLedExpected(circuit.hasComponentType("LED"));
+        circuitHasOled = circuit.hasComponentType("OLED_DISPLAY");
         showUnobservedCircuit(circuit);
         createAgent(circuit);
         sessionName.setText(circuit.name + " · "
@@ -803,7 +813,9 @@ public class MainActivity extends AppCompatActivity {
                                 jumperEnds.add(j.holeA);
                                 jumperEnds.add(j.holeB);
                             }
-                            resistorResult = resistorDetector.detect(sample, lattice, jumperEnds);
+                            resistorResult = circuitHasResistor
+                                    ? resistorDetector.detect(sample, lattice, jumperEnds)
+                                    : ResistorDetectionResult.none("circuit has no resistor");
                             stages[1] = SystemClock.elapsedRealtime();
                             Log.i("ResistorDetector", resistorResult.detected
                                     ? resistorResult.terminalA + "-" + resistorResult.terminalB
@@ -833,6 +845,12 @@ public class MainActivity extends AppCompatActivity {
                             PartBodyDetector.Result parts = partDetector.detect(sample, lattice, taken,
                                     holeChanges);
                             latestParts = parts;
+                            if (circuitHasOled) {
+                                com.goeum.bonusglass.partb.vision.OledScreenDetector.Result oled =
+                                        oledDetector.detect(sample, lattice);
+                                latestOled = oled.state;
+                                Log.i("OledScreen", oled.state + " | " + oled.detail);
+                            }
                             rememberSightings(lattice != null, resistorResult, power, jumpers, parts);
                             stages[4] = SystemClock.elapsedRealtime();
                             Log.i("FrameTiming", String.format(Locale.US,
@@ -840,9 +858,7 @@ public class MainActivity extends AppCompatActivity {
                                     result.processingTimeMs, stages[0] - stageStart, stages[1] - stages[0],
                                     stages[2] - stages[1], stages[3] - stages[2], stages[4] - stages[3]));
                             Log.i("PartDetector", "LED " + (parts.led == null ? "-" : parts.led.holeA + "-"
-                                    + parts.led.holeB) + ", button " + (parts.button == null ? "-"
-                                    : String.join("/", parts.button.sideA) + " | "
-                                    + String.join("/", parts.button.sideB)) + " | " + parts.detail);
+                                    + parts.led.holeB) + ", button " + describeButtons(parts.buttons) + " | " + parts.detail);
                         }
                         handleScanTriggers(sample, result, wireResult);
                         updateGlassesOverlay(result);
@@ -1011,6 +1027,34 @@ public class MainActivity extends AppCompatActivity {
                 text.append(check(true)).append(capitalize(j.color)).append(" wire · ").append(j.holeA)
                         .append("–").append(j.holeB).append('\n');
             }
+        } else if ("arduino-dino-game".equals(activeCircuit.id)) {
+            // Buttons, supply wires and board jumpers are recognized; the OLED and the wires that
+            // leave the board for the Arduino are not, so their connections stay UNKNOWN.
+            List<FootprintSelector.Button> buttons = buttonMemory.all();
+            buttons.sort((x, y) -> Integer.compare(Integer.parseInt(x.sideA[0].substring(1)), Integer.parseInt(y.sideA[0].substring(1))));
+            String[] names = {"First push button", "Second push button"};
+            for (int i = 0; i < names.length; i++) {
+                FootprintSelector.Button b = i < buttons.size() ? buttons.get(i) : null;
+                text.append(check(b != null)).append(names[i])
+                        .append(b == null ? "" : " · around column " + columnOf(b.sideA[0])).append('\n');
+            }
+            com.goeum.bonusglass.partb.vision.OledScreenDetector.State oled = latestOled;
+            text.append(check(oled != com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN))
+                    .append("I2C OLED display")
+                    .append(oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.LIT ? " · screen on"
+                            : oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.DARK
+                            ? " · screen dark (with power on, check SDA and SCL)" : "")
+                    .append('\n');
+            text.append(check(seen.positiveRailHole != null)).append("Red +5V wire")
+                    .append(seen.positiveRailHole == null ? "" : " · rail " + seen.positiveRailHole.split(":")[0])
+                    .append('\n');
+            text.append(check(seen.groundRailHole != null)).append("Black GND wire")
+                    .append(seen.groundRailHole == null ? "" : " · rail " + seen.groundRailHole.split(":")[0])
+                    .append('\n');
+            for (JumperWireDetector.Jumper j : jumpers) {
+                text.append(check(true)).append(capitalize(j.color)).append(" wire · ").append(j.holeA)
+                        .append("–").append(j.holeB).append('\n');
+            }
         } else {
             for (ComponentDefinition component : activeCircuit.components) {
                 text.append("○ ").append(component.label).append(" · visual profile not configured\n");
@@ -1064,7 +1108,22 @@ public class MainActivity extends AppCompatActivity {
         groundMemory.update(power.ground, gridFitted);
         jumperMemory.update(jumpers, gridFitted);
         ledMemory.update(parts.led, gridFitted);
-        buttonMemory.update(parts.button, gridFitted);
+        buttonMemory.update(parts.buttons, gridFitted);
+    }
+
+    private static String describeButtons(List<FootprintSelector.Button> buttons) {
+        if (buttons.isEmpty()) return "-";
+        List<String> parts = new ArrayList<>();
+        for (FootprintSelector.Button b : buttons) {
+            parts.add(String.join("/", b.sideA) + " | " + String.join("/", b.sideB));
+        }
+        return String.join(" ; ", parts);
+    }
+
+    /** The same button can read one column or row off from frame to frame. */
+    private static boolean sameButton(FootprintSelector.Button a, FootprintSelector.Button b) {
+        return SightingMemory.holesAdjacent(a.sideA[0], b.sideA[0])
+                || SightingMemory.holesAdjacent(a.sideA[0], b.sideB[0]);
     }
 
     private void forgetSightings() {
@@ -1074,6 +1133,8 @@ public class MainActivity extends AppCompatActivity {
         jumperMemory.reset();
         ledMemory.reset();
         buttonMemory.reset();
+        oledDetector.reset();
+        latestOled = com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN;
     }
 
     /** The same wire can read one hole off from frame to frame. */
@@ -1594,13 +1655,32 @@ public class MainActivity extends AppCompatActivity {
         String partsReport = PartsReport.describe(jumperText,
                 resistor == null ? null : new String[]{resistor.terminalA, resistor.terminalB},
                 ledMemory.current() != null, buttonMemory.current() != null,
-                PowerLeadDetector.summary(positiveMemory.current(), groundMemory.current()));
+                PowerLeadDetector.summary(positiveMemory.current(), groundMemory.current()),
+                extraPartsReport());
         byte[] jpeg = tracked
                 ? BoardActivityMeter.rectifiedJpeg(sample, result.outlineOrBoard(),
                 AGENT_IMAGE_WIDTH, AGENT_IMAGE_HEIGHT)
                 : BoardActivityMeter.frameJpeg(sample, 1024);
         return new BoardSnapshot(trigger, tracked, result.confidence, wireDetector.hasBaseline(),
                 partsReport, jpeg, tracked);
+    }
+
+    /** Parts only some circuits have, worded for the model; empty when there are none. */
+    private String extraPartsReport() {
+        List<String> lines = new ArrayList<>();
+        if (circuitHasOled) {
+            switch (latestOled) {
+                case LIT: lines.add("OLED screen: lit"); break;
+                case DARK: lines.add("OLED screen: module seen, screen dark (not lit; if the "
+                        + "Arduino is powered, the SDA/SCL or power wiring is likely wrong)"); break;
+                default: lines.add("OLED screen: not seen");
+            }
+        }
+        int buttons = buttonMemory.all().size();
+        if (activeCircuit != null && "arduino-dino-game".equals(activeCircuit.id)) {
+            lines.add("push buttons seen: " + buttons + " of 2 (leg holes approximate)");
+        }
+        return String.join("; ", lines);
     }
 
     private void showAgentProgress(AssemblyAgent.Progress progress) {

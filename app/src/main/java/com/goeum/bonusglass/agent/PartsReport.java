@@ -18,6 +18,12 @@ public final class PartsReport {
      */
     public static String describe(List<String> jumpers, String[] resistorHoles, boolean ledSeen,
                                   boolean buttonSeen, String supply) {
+        return describe(jumpers, resistorHoles, ledSeen, buttonSeen, supply, "");
+    }
+
+    /** @param extra further "part: state" items for circuits with other parts, or empty */
+    public static String describe(List<String> jumpers, String[] resistorHoles, boolean ledSeen,
+                                  boolean buttonSeen, String supply, String extra) {
         StringBuilder text = new StringBuilder();
         text.append("jumper wires: ");
         if (jumpers.isEmpty()) {
@@ -34,6 +40,7 @@ public final class PartsReport {
         text.append("; push button: ");
         text.append(buttonSeen ? "body seen, leg holes unknown" : "not detected, it may still be there");
         text.append("; supply wires: ").append(supply == null ? "not checked" : supply);
+        if (extra != null && !extra.isEmpty()) text.append("; ").append(extra);
         return text.toString();
     }
 }

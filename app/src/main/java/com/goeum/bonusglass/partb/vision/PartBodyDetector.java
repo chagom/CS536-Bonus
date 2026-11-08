@@ -25,18 +25,23 @@ import java.util.Set;
 
 /**
  * Finds parts whose legs are hidden under the body and places them on the hole grid:
- * the red LED (a round red dome) and a four-leg push button (a dark square body, or the
- * large button's blue square cap). Leg holes come from {@link FootprintSelector}.
+ * the red LED (a round red dome) and four-leg push buttons (a small button's dark plunger,
+ * or a large button's red or blue square cap). Leg holes come from {@link FootprintSelector}.
  */
 public final class PartBodyDetector {
     public static final class Result {
         public final FootprintSelector.Led led;
+        /** The first of {@link #buttons}, for circuits with one button. */
         public final FootprintSelector.Button button;
+        /** Every confirmed button, ordered by column. */
+        public final List<FootprintSelector.Button> buttons;
         public final float[] ledPoint, buttonPoint;   // body centers, normalized frame coords
         public final String detail;
-        Result(FootprintSelector.Led led, FootprintSelector.Button button, float[] ledPoint,
+        Result(FootprintSelector.Led led, List<FootprintSelector.Button> buttons, float[] ledPoint,
                float[] buttonPoint, String detail) {
-            this.led = led; this.button = button;
+            this.led = led;
+            this.buttons = buttons == null ? new ArrayList<>() : buttons;
+            this.button = this.buttons.isEmpty() ? null : this.buttons.get(0);
             this.ledPoint = ledPoint; this.buttonPoint = buttonPoint;
             this.detail = detail;
         }
@@ -65,9 +70,19 @@ public final class PartBodyDetector {
     private static final double[] DARK_OF_BOARD_BRIGHTNESS = {.7, .6, .5};
     // The body spans three columns, so its center cannot sit over the first or last column.
     private static final double PLUNGER_EDGE_COLUMNS = 1.2;
+    // A large (12 mm) button's colored square cap, in square pitches.
+    private static final double CAP_MIN_AREA = 8, CAP_MAX_AREA = 40, CAP_MAX_ASPECT = 1.5, CAP_MIN_FILL = .6;
+    private static final int MAX_BUTTONS = 2;
 
     private final Voter<FootprintSelector.Led> leds = new Voter<>();
-    private final Voter<FootprintSelector.Button> buttons = new Voter<>();
+    private final Voter<List<FootprintSelector.Button>> buttons = new Voter<>();
+    private boolean findLed = true;
+
+    /** Turns LED detection off for circuits without an LED, so nothing red is taken for one. */
+    public synchronized void setLedExpected(boolean expected) {
+        findLed = expected;
+        if (!expected) leds.reset();
+    }
     private float[] ledPoint, buttonPoint;
 
     public synchronized void reset() {
@@ -97,7 +112,8 @@ public final class PartBodyDetector {
             upper.release();
             Imgproc.morphologyEx(red, red, Imgproc.MORPH_OPEN, Imgproc.getStructuringElement(
                     Imgproc.MORPH_ELLIPSE, new Size(WIRE_REMOVING_KERNEL, WIRE_REMOVING_KERNEL)));
-            Blob dome = bestBlob(red, 1.0, 10, 2.2, 0);
+            // Before the wire-removing open, the red mask still holds a large button's red cap.
+            Blob dome = findLed ? bestBlob(red, 1.0, 10, 2.2, 0) : null;
             red.release();
             FootprintSelector.Led led = null;
             if (dome != null) {
@@ -126,28 +142,68 @@ public final class PartBodyDetector {
             mean.release();
             deviation.release();
             for (Mat channel : channels) channel.release();
-            Mat blue = new Mat();
-            Core.inRange(hsv, new Scalar(95, 120, 60), new Scalar(125, 255, 255), blue);
-            keepBoardRows(blue);
-            Blob plunger = findPlunger(hsv, boardBrightness, lattice.columns);
-            Blob cap = bestBlob(blue, 8, 40, 1.5, .6);
-            blue.release();
-            Blob body = cap != null ? cap : plunger;
-            FootprintSelector.Button button = null;
-            if (body != null) {
-                double[] base = lattice.baseOf(body.column, body.row, BUTTON_TOP_HEIGHT);
-                double side = cap != null ? cap.side : BUTTON_BODY_SIDE;
-                button = FootprintSelector.button(base[0], base[1], side, lattice.columns, blocked);
-                detail.append(String.format(Locale.US, ", %s %.1f pitches at %.1f/%.1f (base %.1f/%.1f)",
-                        cap != null ? "blue cap" : "plunger", body.side, body.column, body.row,
-                        base[0], base[1]));
-                buttonPoint = lattice.framePoint(body.column, body.row);
+            List<Blob> caps = new ArrayList<>();
+            List<String> capColors = new ArrayList<>();
+            Mat cap = new Mat(), upperRed = new Mat();
+            Core.inRange(hsv, new Scalar(95, 120, 60), new Scalar(125, 255, 255), cap);
+            keepBoardRows(cap);
+            for (Blob b : allBlobs(cap, CAP_MIN_AREA, CAP_MAX_AREA, CAP_MAX_ASPECT, CAP_MIN_FILL)) {
+                caps.add(b); capColors.add("blue");
+            }
+            Core.inRange(hsv, new Scalar(0, 100, 60), new Scalar(9, 255, 255), cap);
+            Core.inRange(hsv, new Scalar(170, 100, 60), new Scalar(180, 255, 255), upperRed);
+            Core.bitwise_or(cap, upperRed, cap);
+            upperRed.release();
+            keepBoardRows(cap);
+            for (Blob b : allBlobs(cap, CAP_MIN_AREA, CAP_MAX_AREA, CAP_MAX_ASPECT, CAP_MIN_FILL)) {
+                caps.add(b); capColors.add("red");
+            }
+            cap.release();
+            List<Blob> bodies = new ArrayList<>();
+            List<String> kinds = new ArrayList<>();
+            if (caps.isEmpty()) {
+                Blob plunger = findPlunger(hsv, boardBrightness, lattice.columns);
+                if (plunger != null) { bodies.add(plunger); kinds.add("plunger"); }
             } else {
-                detail.append(", no button body");
+                // The largest caps are the buttons; anything smaller is a stray colored patch.
+                List<Integer> order = new ArrayList<>();
+                for (int i = 0; i < caps.size(); i++) order.add(i);
+                order.sort((x, y) -> Double.compare(caps.get(y).area, caps.get(x).area));
+                for (int i = 0; i < Math.min(MAX_BUTTONS, order.size()); i++) {
+                    bodies.add(caps.get(order.get(i)));
+                    kinds.add(capColors.get(order.get(i)) + " cap");
+                }
+            }
+            List<FootprintSelector.Button> found = new ArrayList<>();
+            List<Double> foundColumns = new ArrayList<>();
+            java.util.Set<String> taken = new java.util.HashSet<>(blocked == null
+                    ? java.util.Collections.<String>emptySet() : blocked);
+            for (int i = 0; i < bodies.size(); i++) {
+                Blob body = bodies.get(i);
+                boolean isCap = !kinds.get(i).equals("plunger");
+                double[] base = lattice.baseOf(body.column, body.row, BUTTON_TOP_HEIGHT);
+                double side = isCap ? body.side : BUTTON_BODY_SIDE;
+                FootprintSelector.Button button = FootprintSelector.button(base[0], base[1], side,
+                        lattice.columns, taken);
+                detail.append(String.format(Locale.US, ", %s %.1f pitches at %.1f/%.1f (base %.1f/%.1f)",
+                        kinds.get(i), body.side, body.column, body.row, base[0], base[1]));
+                if (button == null) continue;
+                java.util.Collections.addAll(taken, button.sideA);
+                java.util.Collections.addAll(taken, button.sideB);
+                int at = 0;
+                while (at < foundColumns.size() && foundColumns.get(at) < base[0]) at++;
+                found.add(at, button);
+                foundColumns.add(at, base[0]);
+                if (i == 0) buttonPoint = lattice.framePoint(body.column, body.row);
+            }
+            if (bodies.isEmpty()) detail.append(", no button body");
+            StringBuilder key = new StringBuilder();
+            for (FootprintSelector.Button b : found) {
+                if (key.length() > 0) key.append(';');
+                key.append(String.join("", b.sideA)).append('|').append(String.join("", b.sideB));
             }
             return new Result(leds.update(led, led == null ? null : led.holeA + "-" + led.holeB),
-                    buttons.update(button, button == null ? null
-                            : String.join("", button.sideA) + "|" + String.join("", button.sideB)),
+                    buttons.update(found.isEmpty() ? null : found, found.isEmpty() ? null : key.toString()),
                     ledPoint, buttonPoint, detail.toString());
         } finally {
             canonical.release();
@@ -202,6 +258,21 @@ public final class PartBodyDetector {
 
     private static Blob pickBlob(Mat mask, double minArea, double maxArea, double maxAspect,
                                  double minFill, double minRoundness) {
+        List<Blob> all = new ArrayList<>();
+        Blob best = collectBlobs(mask, minArea, maxArea, maxAspect, minFill, minRoundness, all);
+        return best;
+    }
+
+    /** Every blob within the size range that is compact enough, in no particular order. */
+    private static List<Blob> allBlobs(Mat mask, double minArea, double maxArea, double maxAspect,
+                                       double minFill) {
+        List<Blob> all = new ArrayList<>();
+        collectBlobs(mask, minArea, maxArea, maxAspect, minFill, 0, all);
+        return all;
+    }
+
+    private static Blob collectBlobs(Mat mask, double minArea, double maxArea, double maxAspect,
+                                     double minFill, double minRoundness, List<Blob> all) {
         Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN,
                 Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(5, 5)));
         List<MatOfPoint> contours = new ArrayList<>();
@@ -227,10 +298,12 @@ public final class PartBodyDetector {
             if (roundness < minRoundness) continue;
             // Zero means "any shape", where the largest wins; otherwise the roundest does.
             double score = minRoundness > 0 ? roundness : area;
+            Blob blob = new Blob(rect.center.x / PITCH - MARGIN, 11 + ROW_MARGIN - rect.center.y / PITCH,
+                    Math.sqrt(area) / PITCH, area);
+            all.add(blob);
             if (score > bestScore) {
                 bestScore = score;
-                best = new Blob(rect.center.x / PITCH - MARGIN, 11 + ROW_MARGIN - rect.center.y / PITCH,
-                        Math.sqrt(area) / PITCH, area);
+                best = blob;
             }
         }
         return best;

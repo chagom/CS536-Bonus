@@ -49,6 +49,14 @@ RUNNER_STEPS = [
     ("swap-on", "USB 꽂기, 화면이 안 켜져야 정상", "유에스비를 꽂으세요. 화면이 안 켜지면 정상입니다.", 12),
     ("fixed", "USB 빼고 고친 뒤 USB 꽂기", "유에스비를 빼고 선을 고친 다음 다시 꽂으세요.", 12),
 ]
+# Optional ending for Recording 3: the finished board under motion, distance and occlusion.
+MOTION_STEPS = [
+    ("motion", "고개를 천천히 좌우로", "완성된 보드를 보면서 고개를 천천히 좌우로 움직이세요.", 15),
+    ("near", "가까이서 보기", "보드에 조금 가까이 다가가서 보세요.", 10),
+    ("far", "멀리서 보기", "보드에서 조금 멀어져서 보세요.", 10),
+    ("occluded", "손으로 보드 절반 가리기", "손으로 보드 절반을 가리세요.", 10),
+    ("uncovered", "손 치우고 그대로 보기", "손을 치우고 그대로 보세요.", 10),
+]
 PLANS = {"led-button": LED_BUTTON_STEPS, "runner": RUNNER_STEPS}
 HANDS_AWAY_SECONDS = 1
 
@@ -58,9 +66,10 @@ def main():
     parser.add_argument("name")
     parser.add_argument("--from", dest="first", type=int, default=1)
     parser.add_argument("--plan", choices=PLANS, default="led-button")
+    parser.add_argument("--motion", action="store_true", help="end with the motion and occlusion steps")
     parser.add_argument("--dry-run", action="store_true", help="no voice, stills or waiting")
     args = parser.parse_args()
-    steps = PLANS[args.plan]
+    steps = PLANS[args.plan] + (MOTION_STEPS if args.motion else [])
 
     def say(text):
         print("  >", text, flush=True)

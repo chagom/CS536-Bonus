@@ -15,6 +15,12 @@ public class StallWatchTest {
         assertTrue(watch.update("a", false, true, STALL));
     }
 
+    @Test public void waitCanBeShortened() {
+        watch.setStallMs(30_000);
+        watch.update("a", false, true, 0);
+        assertTrue(watch.update("a", false, true, 30_000));
+    }
+
     @Test public void offersOnlyOnce() {
         watch.update("a", false, true, 0);
         assertTrue(watch.update("a", false, true, STALL));

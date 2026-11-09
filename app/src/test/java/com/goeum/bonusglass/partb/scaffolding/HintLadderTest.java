@@ -64,6 +64,14 @@ public class HintLadderTest {
         assertEquals(1, ladder.update("screen_dark", false, FIRST + 60_000));
     }
 
+    @Test public void demoTimingIsShorter() {
+        HintLadder ladder = new HintLadder();
+        ladder.setTiming(15_000, 10_000);
+        ladder.update("screen_dark", 0);
+        assertEquals(1, ladder.update("screen_dark", 15_000));
+        assertEquals(4, ladder.update("screen_dark", 45_000));
+    }
+
     @Test public void askingWithNothingWrongGivesNoLevel() {
         assertEquals(0, new HintLadder().askedForHelp(0));
     }

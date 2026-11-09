@@ -117,6 +117,7 @@ public class MainActivity extends AppCompatActivity {
     private Intent speechIntent;
     private Button assistantMicButton;
     private TextView detectedPartsList;
+    private Button demoModeButton;
     private final WireEndpointDetector wireDetector = new WireEndpointDetector();
     private final ResistorLeadDetector resistorDetector = new ResistorLeadDetector();
     // Hole names (A-J, 1..30) follow the wearer's view; the board may lie either way round.
@@ -149,6 +150,11 @@ public class MainActivity extends AppCompatActivity {
     private static final int BUSY_SAMPLES_FOR_WORK = 3;
     /** How long the yellow box may stay without a fresh grid fit. */
     private static final long HINT_HOLD_MS = 2000L;
+    private static final String DEMO_PREFS = "assembly_demo";
+    private static final String DEMO_ON = "demo_on";
+    private static final long DEMO_FIRST_HINT_MS = 15_000L;
+    private static final long DEMO_NEXT_HINT_MS = 10_000L;
+    private static final long DEMO_STALL_MS = 30_000L;
     private long lastHintFitMs;
     private int busySamples;
     /** The screen state the assistant last heard about, to report changes once. */
@@ -269,6 +275,13 @@ public class MainActivity extends AppCompatActivity {
         assistantInput = findViewById(R.id.assistantInput);
         assistantMicButton = findViewById(R.id.assistantMicButton);
         detectedPartsList = findViewById(R.id.detectedPartsList);
+        demoModeButton = findViewById(R.id.demoModeButton);
+        applyDemoTiming();
+        demoModeButton.setOnClickListener(view -> {
+            getSharedPreferences(DEMO_PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(DEMO_ON, !isDemoOn()).apply();
+            applyDemoTiming();
+        });
         voiceMuteButton = findViewById(R.id.voiceMuteButton);
         Button voiceRepeatButton = findViewById(R.id.voiceRepeatButton);
         Button captureEmptyBoardButton = findViewById(R.id.captureEmptyBoardButton);
@@ -2211,6 +2224,19 @@ public class MainActivity extends AppCompatActivity {
         GuidanceDecision decision = new GuidanceDecision(
                 SystemClock.elapsedRealtime(), System.nanoTime(), level, message, null);
         new Thread(() -> transport.send(decision), "agent-guidance-send").start();
+    }
+
+    private boolean isDemoOn() {
+        return getSharedPreferences(DEMO_PREFS, MODE_PRIVATE).getBoolean(DEMO_ON, false);
+    }
+
+    /** In front of an audience the whole ladder has to fit in under a minute. */
+    private void applyDemoTiming() {
+        boolean on = isDemoOn();
+        hintLadder.setTiming(on ? DEMO_FIRST_HINT_MS : com.goeum.bonusglass.partb.scaffolding.HintLadder.FIRST_STEP_MS,
+                on ? DEMO_NEXT_HINT_MS : com.goeum.bonusglass.partb.scaffolding.HintLadder.STEP_MS);
+        stallWatch.setStallMs(on ? DEMO_STALL_MS : com.goeum.bonusglass.partb.scaffolding.StallWatch.STALL_MS);
+        demoModeButton.setText(on ? "Demo: on" : "Demo: off");
     }
 
     private void updateVoiceMuteLabel() {

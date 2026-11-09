@@ -89,7 +89,7 @@ public final class CircuitCatalog {
     private static final TerminalRef DINO_D12 = TerminalRef.of("dino_arduino", "d12");
     private static final TerminalRef DINO_SDA = TerminalRef.of("dino_arduino", "sda");
     private static final TerminalRef DINO_SCL = TerminalRef.of("dino_arduino", "scl");
-    private static final TerminalRef OLED_VCC = TerminalRef.of("dino_oled", "vcc");
+    private static final TerminalRef OLED_VCC = TerminalRef.of("dino_oled", "vdd");
     private static final TerminalRef OLED_GND = TerminalRef.of("dino_oled", "gnd");
     private static final TerminalRef OLED_SDA = TerminalRef.of("dino_oled", "sda");
     private static final TerminalRef OLED_SCL = TerminalRef.of("dino_oled", "scl");
@@ -128,7 +128,7 @@ public final class CircuitCatalog {
                             terminal("sda", "SDA", TerminalDefinition.Polarity.NONE),
                             terminal("scl", "SCL", TerminalDefinition.Polarity.NONE)),
                     component("dino_oled", "OLED_DISPLAY", "I2C OLED display",
-                            terminal("vcc", "VDD", TerminalDefinition.Polarity.POSITIVE),
+                            terminal("vdd", "VDD", TerminalDefinition.Polarity.POSITIVE),
                             terminal("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE),
                             terminal("sda", "SDA", TerminalDefinition.Polarity.NONE),
                             terminal("scl", "SCK", TerminalDefinition.Polarity.NONE)),

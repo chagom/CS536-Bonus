@@ -8,10 +8,16 @@ package com.goeum.bonusglass.partb.scaffolding;
 public final class StallWatch {
     public static final long STALL_MS = 90_000L;
 
+    private long stallMs = STALL_MS;
     private String lastState;
     private long quietSinceMs;
     private long lastUpdateMs;
     private boolean fired;
+
+    /** Replaces the wait, for a short demo. */
+    public synchronized void setStallMs(long ms) {
+        stallMs = ms;
+    }
 
     public synchronized void reset() {
         lastState = null;
@@ -38,7 +44,7 @@ public final class StallWatch {
             quietSinceMs += sinceLast;
             return false;
         }
-        if (fired || nowMs - quietSinceMs < STALL_MS) return false;
+        if (fired || nowMs - quietSinceMs < stallMs) return false;
         fired = true;
         return true;
     }

@@ -20,6 +20,8 @@ public final class HintLadder {
     /** Time the same problem must stay unsolved before help climbs each further level. */
     public static final long STEP_MS = 20_000L;
 
+    private long firstStepMs = FIRST_STEP_MS;
+    private long stepMs = STEP_MS;
     private String problem;
     private int level;
     private long levelSinceMs;
@@ -56,11 +58,17 @@ public final class HintLadder {
             levelSinceMs += sinceLast;   // the time spent working does not count
             return level;
         }
-        while (level < MAX_LEVEL && nowMs - levelSinceMs >= (level == 0 ? FIRST_STEP_MS : STEP_MS)) {
-            levelSinceMs += level == 0 ? FIRST_STEP_MS : STEP_MS;
+        while (level < MAX_LEVEL && nowMs - levelSinceMs >= (level == 0 ? firstStepMs : stepMs)) {
+            levelSinceMs += level == 0 ? firstStepMs : stepMs;
             level++;
         }
         return level;
+    }
+
+    /** Replaces the waits, for showing the whole ladder in a short demo. */
+    public synchronized void setTiming(long firstMs, long laterMs) {
+        firstStepMs = firstMs;
+        stepMs = laterMs;
     }
 
     /** The learner asked for help: one level more for the problem in front of them. */

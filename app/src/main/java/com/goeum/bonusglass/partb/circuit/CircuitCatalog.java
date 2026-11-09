@@ -103,7 +103,7 @@ public final class CircuitCatalog {
             DINO_GND, OLED_GND, JUMP_BUTTON_GND, CROUCH_BUTTON_GND);
     private static final ReferenceNet DINO_SDA_NET = net("dino_sda", "OLED SDA",
             DINO_SDA, OLED_SDA);
-    private static final ReferenceNet DINO_SCL_NET = net("dino_scl", "OLED SCL",
+    private static final ReferenceNet DINO_SCL_NET = net("dino_scl", "OLED SCK",
             DINO_SCL, OLED_SCL);
     private static final ReferenceNet DINO_JUMP = net("dino_jump", "Jump button to pin 2",
             DINO_D2, JUMP_BUTTON_SIGNAL);
@@ -128,10 +128,10 @@ public final class CircuitCatalog {
                             terminal("sda", "SDA", TerminalDefinition.Polarity.NONE),
                             terminal("scl", "SCL", TerminalDefinition.Polarity.NONE)),
                     component("dino_oled", "OLED_DISPLAY", "I2C OLED display",
-                            terminal("vcc", "VCC", TerminalDefinition.Polarity.POSITIVE),
+                            terminal("vcc", "VDD", TerminalDefinition.Polarity.POSITIVE),
                             terminal("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE),
                             terminal("sda", "SDA", TerminalDefinition.Polarity.NONE),
-                            terminal("scl", "SCL", TerminalDefinition.Polarity.NONE)),
+                            terminal("scl", "SCK", TerminalDefinition.Polarity.NONE)),
                     component("jump_button", "PUSH_BUTTON", "Jump button",
                             terminal("gnd", "Ground side", TerminalDefinition.Polarity.NONE),
                             terminal("signal", "Pin 2 side", TerminalDefinition.Polarity.NONE)),

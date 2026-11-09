@@ -116,6 +116,7 @@ public class MainActivity extends AppCompatActivity {
     private SpeechRecognizer speechRecognizer;
     private Intent speechIntent;
     private Button assistantMicButton;
+    private TextView detectedPartsList;
     private final WireEndpointDetector wireDetector = new WireEndpointDetector();
     private final ResistorLeadDetector resistorDetector = new ResistorLeadDetector();
     // Hole names (A-J, 1..30) follow the wearer's view; the board may lie either way round.
@@ -132,6 +133,24 @@ public class MainActivity extends AppCompatActivity {
             new com.goeum.bonusglass.partb.vision.OledScreenDetector();
     private volatile boolean circuitHasOled;
     private volatile double[] latestOledBox;
+    // Adaptive scaffolding: the help level for the current problem and where to look.
+    private final com.goeum.bonusglass.partb.scaffolding.HintLadder hintLadder =
+            new com.goeum.bonusglass.partb.scaffolding.HintLadder();
+    private volatile com.goeum.bonusglass.partb.evaluation.CircuitEvaluation latestEvaluation;
+    private volatile int hintLevel;
+    private volatile String hintProblem;
+    private volatile double[] hintBox;          // lattice columns/rows, or null
+    private volatile float[] hintFrameCorners;  // normalized frame corners, or null
+    private volatile long lastHandsActiveMs = -1;
+    private volatile int reportedHintLevel;
+    private boolean voiceListening;
+    /** Hands counted as on the board for this long after the last busy sample. */
+    private static final long HANDS_RECENT_MS = 3000L;
+    private static final int BUSY_SAMPLES_FOR_WORK = 3;
+    /** How long the yellow box may stay without a fresh grid fit. */
+    private static final long HINT_HOLD_MS = 2000L;
+    private long lastHintFitMs;
+    private int busySamples;
     /** The screen state the assistant last heard about, to report changes once. */
     private com.goeum.bonusglass.partb.vision.OledScreenDetector.State reportedOled;
     private volatile com.goeum.bonusglass.partb.vision.OledScreenDetector.State latestOled =
@@ -140,7 +159,15 @@ public class MainActivity extends AppCompatActivity {
     private volatile List<JumperWireDetector.Jumper> latestJumpers = new ArrayList<>();
     // Parts already spoken about this session; later sightings only tick the checklist.
     private final java.util.Set<String> announcedParts = new java.util.HashSet<>();
-    private int announcedJumperCount;
+    private String shownPartsList = "";
+    private String sentGlassesPartsList;
+    private final com.goeum.bonusglass.partb.scaffolding.ButtonCheck buttonCheck =
+            new com.goeum.bonusglass.partb.scaffolding.ButtonCheck();
+    private Thread buttonCheckThread;
+    private volatile boolean arduinoReporting;
+    private volatile boolean arduinoDisplayAnswers;
+    private volatile boolean buttonCheckReady;
+    private volatile boolean arduinoDisplayProven;
     // What the checklist and the model are told; the overlay draws only the current sightings,
     // because a remembered position no longer matches the picture once the camera moves.
     private final SightingMemory<ResistorDetectionResult> resistorMemory =
@@ -239,6 +266,7 @@ public class MainActivity extends AppCompatActivity {
         assistantMessage = findViewById(R.id.assistantMessage);
         assistantInput = findViewById(R.id.assistantInput);
         assistantMicButton = findViewById(R.id.assistantMicButton);
+        detectedPartsList = findViewById(R.id.detectedPartsList);
         voiceMuteButton = findViewById(R.id.voiceMuteButton);
         Button voiceRepeatButton = findViewById(R.id.voiceRepeatButton);
         Button captureEmptyBoardButton = findViewById(R.id.captureEmptyBoardButton);
@@ -357,7 +385,6 @@ public class MainActivity extends AppCompatActivity {
             forgetSightings();
             // Reset starts a new round: parts may be announced again.
             announcedParts.clear();
-            announcedJumperCount = 0;
             boardTrackingOverlay.setWireDetection(null);
             boardTrackingOverlay.setResistorDetection(null);
             showUnobservedCircuit(activeCircuit);
@@ -396,6 +423,7 @@ public class MainActivity extends AppCompatActivity {
         GlassesDisplayClient oldDisplay = glassesDisplay;
         if (oldDisplay != null) oldDisplay.shutdown();
         glassesDisplay = new GlassesDisplayClient(url.getHost(), SNAPSHOT_PORT);
+        sentGlassesPartsList = null;   // a new connection has shown nothing yet
         if (eyeCalibrations[0] != null) glassesDisplay.setSeeThrough(true);
         try {
             guidanceTransport = new HttpGuidanceTransport(url);
@@ -857,6 +885,7 @@ public class MainActivity extends AppCompatActivity {
                                 Log.i("OledScreen", oled.state + " | " + oled.detail);
                             }
                             rememberSightings(lattice != null, resistorResult, power, jumpers, parts);
+                            updateHint(lattice, SystemClock.elapsedRealtime());
                             stages[4] = SystemClock.elapsedRealtime();
                             Log.i("FrameTiming", String.format(Locale.US,
                                     "tracker=%d grid=%d resistor=%d power=%d jumper=%d parts=%d ms",
@@ -865,6 +894,7 @@ public class MainActivity extends AppCompatActivity {
                             Log.i("PartDetector", "LED " + (parts.led == null ? "-" : parts.led.holeA + "-"
                                     + parts.led.holeB) + ", button " + describeButtons(parts.buttons) + " | " + parts.detail);
                         }
+                        if (!result.hasReliablePose()) clearStaleHint(SystemClock.elapsedRealtime());
                         handleScanTriggers(sample, result, wireResult);
                         updateGlassesOverlay(result);
                         dumpTrackingFrameIfRequested(sample, result);
@@ -964,9 +994,6 @@ public class MainActivity extends AppCompatActivity {
         String key = wire.endpointA + "-" + wire.endpointB;
         if (!key.equals(lastNarratedWire)) {
             lastNarratedWire = key;
-            String message = "I detected a wire between " + wire.endpointA + " and "
-                    + wire.endpointB + ". The logical circuit connection is not calibrated yet.";
-            narrator.speak("wire-" + key, message);
             sendAgentGuidance(2, "Wire " + wire.endpointA + " to " + wire.endpointB);
         }
         updateDashboard();
@@ -1001,6 +1028,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         com.goeum.bonusglass.partb.evaluation.CircuitEvaluation e = outcome.evaluation;
+        latestEvaluation = e;
         coverageSummary.setText(String.format(Locale.US,
                 "Coverage · %.0f%% · %d done · %d missing · %d unknown · %d incorrect",
                 e.coverage * 100, e.satisfied.size(), e.missing.size(), e.unknown.size(),
@@ -1043,7 +1071,7 @@ public class MainActivity extends AppCompatActivity {
                 text.append(check(b != null)).append(names[i])
                         .append(b == null ? "" : " · around column " + columnOf(b.sideA[0])).append('\n');
             }
-            com.goeum.bonusglass.partb.vision.OledScreenDetector.State oled = latestOled;
+            com.goeum.bonusglass.partb.vision.OledScreenDetector.State oled = screenState();
             text.append(check(oled != com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN))
                     .append("I2C OLED display")
                     .append(oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.LIT ? " · screen on"
@@ -1066,39 +1094,30 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         text.append("\nConnections\n");
+        boolean gameCircuit = "arduino-dino-game".equals(activeCircuit.id);
+        java.util.Set<String> proven = gameCircuit
+                ? com.goeum.bonusglass.partb.scaffolding.GameWiringProof.provenNets(
+                        arduinoDisplayProven, buttonCheck.done())
+                : java.util.Collections.emptySet();
+        if (gameCircuit) {
+            coverageSummary.setText(String.format(Locale.US,
+                    "Progress · %d / %d connections confirmed by the Arduino",
+                    proven.size(), activeCircuit.referenceNets.size()));
+        }
         for (com.goeum.bonusglass.partb.circuit.ReferenceNet net : activeCircuit.referenceNets) {
             String state = "UNKNOWN";
             for (com.goeum.bonusglass.partb.circuit.ElectricalConstraint c : e.satisfied)
                 if (c.terminals.equals(net.terminals)) state = "DONE";
             for (com.goeum.bonusglass.partb.circuit.ElectricalConstraint c : e.missing)
                 if (c.terminals.equals(net.terminals)) state = "NOT YET";
+            if (proven.contains(net.id)) state = "DONE";
             text.append(state.equals("DONE") ? "✓ " : "○ ").append(net.label).append(" · ")
                     .append(state).append('\n');
         }
         circuitGraphSummary.setText(text.toString().trim());
 
-        // Speak about each part once per session. Positions settle and flicker by a hole now
-        // and then; that only updates the checklist, it is never re-announced.
-        if (controlledLedProfile && jumpers.size() > announcedJumperCount) {
-            announcedJumperCount = jumpers.size();
-            JumperWireDetector.Jumper j = jumpers.get(jumpers.size() - 1);
-            narrator.speak("jumper-" + announcedJumperCount, "I see a " + j.color + " wire from "
-                    + j.holeA + " to " + j.holeB + ".");
-        }
-        if (controlledLedProfile && led != null && announcedParts.add("led")) {
-            narrator.speak("led-found", "I found the LED.");
-        }
-        if (controlledLedProfile && button != null && announcedParts.add("button")) {
-            narrator.speak("button-found", "I found the push button.");
-        }
-        if (controlledLedProfile && seen.positiveRailHole != null && announcedParts.add("power+")) {
-            narrator.speak("power-positive", "Red supply wire found on rail "
-                    + seen.positiveRailHole.split(":")[0] + ".");
-        }
-        if (controlledLedProfile && seen.groundRailHole != null && announcedParts.add("power-")) {
-            narrator.speak("power-ground", "Black ground wire found on rail "
-                    + seen.groundRailHole.split(":")[0] + ".");
-        }
+        updateDetectedList(jumpers, led != null, button != null,
+                seen.positiveRailHole != null, seen.groundRailHole != null);
     }
 
     /** Runs on the tracking thread. Without a fitted grid, nothing can be said about any part. */
@@ -1155,6 +1174,150 @@ public class MainActivity extends AppCompatActivity {
         return areas;
     }
 
+    /**
+     * Finds the problem the learner faces now, climbs the help ladder, and places the yellow
+     * box: wide at level 2 ("look around here"), tight from level 3. Runs on the tracking thread.
+     */
+    private void updateHint(BreadboardLattice lattice, long now) {
+        String problem = null;
+        List<double[]> points = new ArrayList<>();
+        com.goeum.bonusglass.partb.evaluation.CircuitEvaluation e = latestEvaluation;
+        if (e != null && !e.incorrect.isEmpty()) {
+            com.goeum.bonusglass.partb.evaluation.IncorrectConnection wrong = e.incorrect.get(0);
+            problem = "wrong connection " + wrong.referenceNetIds;
+            for (com.goeum.bonusglass.partb.circuit.TerminalRef t : wrong.terminals) {
+                addComponentPoints(t.componentId, lattice, points);
+            }
+        } else if (circuitHasOled && arduinoReporting && screenState() == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.DARK) {
+            problem = "display stays dark";
+            double[] glass = latestOledBox;
+            if (glass != null) {
+                // The glass and the wires to its pins, rail to rail.
+                points.add(new double[]{glass[0], -4.5});
+                points.add(new double[]{glass[2], 15.5});
+            }
+        } else if (arduinoReporting && buttonCheck.problem() != null) {
+            problem = buttonCheck.problem();
+            for (ComponentDefinition c : activeCircuit.components) {
+                if ("PUSH_BUTTON".equals(c.type)) {   // one id covers every button seen
+                    addComponentPoints(c.id, lattice, points);
+                    break;
+                }
+            }
+        } else if (e != null && !e.missing.isEmpty()
+                // Wires that leave the board for the Arduino always read as missing here.
+                && !"arduino-dino-game".equals(activeCircuit.id)
+                && (resistorMemory.current() != null
+                || !jumperMemory.all().isEmpty() || !buttonMemory.all().isEmpty())) {
+            com.goeum.bonusglass.partb.circuit.ElectricalConstraint next = e.missing.get(0);
+            problem = "missing connection " + next.id;
+            for (com.goeum.bonusglass.partb.circuit.TerminalRef t : next.terminals) {
+                addComponentPoints(t.componentId, lattice, points);
+            }
+        }
+        boolean working = lastHandsActiveMs >= 0 && now - lastHandsActiveMs < HANDS_RECENT_MS;
+        int level = hintLadder.update(problem, working, now);
+        hintProblem = problem;
+        hintLevel = level;
+        double[] box = null;
+        if (!points.isEmpty()) {
+            box = new double[]{1e9, 1e9, -1e9, -1e9};
+            for (double[] p : points) {
+                box[0] = Math.min(box[0], p[0]); box[1] = Math.min(box[1], p[1]);
+                box[2] = Math.max(box[2], p[0]); box[3] = Math.max(box[3], p[1]);
+            }
+            double margin = level >= 3 ? .8 : 3;
+            box = new double[]{box[0] - margin, box[1] - margin, box[2] + margin, box[3] + margin};
+        }
+        hintBox = box;
+        // Grid fits drop out for a frame or two, so a box survives a short gap rather than
+        // blinking. It must not outlive that: with hands over the board or the board gone, the
+        // old position no longer matches what the wearer sees.
+        boolean wanted = box != null && level >= 2 && !working;
+        if (wanted && lattice == null && hintFrameCorners != null
+                && now - lastHintFitMs < HINT_HOLD_MS) {
+            return;
+        }
+        float[] corners = null;
+        if (wanted && lattice != null) {
+            lastHintFitMs = now;
+            corners = new float[8];
+            double[][] c = {{box[0], box[1]}, {box[2], box[1]}, {box[2], box[3]}, {box[0], box[3]}};
+            for (int i = 0; i < 4; i++) {
+                float[] f = lattice.framePoint(c[i][0], c[i][1]);
+                corners[i * 2] = f[0];
+                corners[i * 2 + 1] = f[1];
+            }
+        }
+        if ((corners == null) != (hintFrameCorners == null)) {
+            Log.i("Scaffolding", (corners == null ? "box off" : "box on")
+                    + (working ? " (hands on the board)" : lattice == null ? " (no grid)" : ""));
+        }
+        hintFrameCorners = corners;
+        boardTrackingOverlay.setHint(corners);
+        if (problem != null) {
+            Log.i("Scaffolding", "level " + level + " | " + problem + (corners == null ? ""
+                    : String.format(Locale.US, " | box center %.2f,%.2f",
+                    (corners[0] + corners[4]) / 2, (corners[1] + corners[5]) / 2)));
+        }
+    }
+
+    /** The board is out of sight (often a hand over it): the box must not stay behind. */
+    private void clearStaleHint(long now) {
+        if (hintFrameCorners == null || now - lastHintFitMs < HINT_HOLD_MS) return;
+        Log.i("Scaffolding", "box off (board not tracked)");
+        hintFrameCorners = null;
+        boardTrackingOverlay.setHint(null);
+    }
+
+    /** Where a part of the circuit was seen, as lattice points; nothing for parts off the board. */
+    private void addComponentPoints(String componentId, BreadboardLattice lattice, List<double[]> points) {
+        if (lattice == null) return;
+        String type = null;
+        for (ComponentDefinition c : activeCircuit.components) if (c.id.equals(componentId)) type = c.type;
+        if (type == null) return;
+        List<String> holes = new ArrayList<>();
+        switch (type) {
+            case "RESISTOR": {
+                ResistorDetectionResult r = resistorMemory.current();
+                if (r != null) { holes.add(r.terminalA); holes.add(r.terminalB); }
+                break;
+            }
+            case "LED": {
+                FootprintSelector.Led led = ledMemory.current();
+                if (led != null) { holes.add(led.holeA); holes.add(led.holeB); }
+                break;
+            }
+            case "PUSH_BUTTON":
+                for (FootprintSelector.Button b : buttonMemory.all()) {
+                    java.util.Collections.addAll(holes, b.sideA);
+                    java.util.Collections.addAll(holes, b.sideB);
+                }
+                break;
+            case "OLED_DISPLAY": {
+                double[] glass = latestOledBox;
+                if (glass != null) {
+                    points.add(new double[]{glass[0], glass[1]});
+                    points.add(new double[]{glass[2], glass[3]});
+                }
+                break;
+            }
+            default:
+                break;
+        }
+        for (String hole : holes) {
+            if (hole == null) continue;
+            float[] f = lattice.framePoint(hole);
+            points.add(lattice.latticePoint(f[0], f[1]));
+        }
+    }
+
+    private static String describeRows(double from, double to) {
+        if (from >= 6) return "in rows F-J";
+        if (to <= 5) return "in rows A-E";
+        return "across rows A-J";
+    }
+
     private static String describeButtons(List<FootprintSelector.Button> buttons) {
         if (buttons.isEmpty()) return "-";
         List<String> parts = new ArrayList<>();
@@ -1179,7 +1342,18 @@ public class MainActivity extends AppCompatActivity {
         buttonMemory.reset();
         oledDetector.reset();
         latestOled = com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN;
+        hintLadder.reset();
+        hintLevel = 0;
+        hintProblem = null;
+        hintBox = null;
+        hintFrameCorners = null;
+        reportedHintLevel = 0;
         reportedOled = null;
+        if (buttonCheckThread != null) buttonCheckThread.interrupt();
+        buttonCheckThread = null;
+        buttonCheck.reset();
+        arduinoReporting = false;
+        arduinoDisplayProven = false;
     }
 
     /** The same wire can read one hole off from frame to frame. */
@@ -1206,7 +1380,6 @@ public class MainActivity extends AppCompatActivity {
         boardTrackingOverlay.setResistorDetection(resistor.detected ? resistor : null);
         if (!resistor.detected) return;
         if (announcedParts.add("resistor")) {
-            narrator.speak("resistor-found", "I found the resistor.");
             sendAgentGuidance(1, "Resistor found");
         }
     }
@@ -1241,12 +1414,9 @@ public class MainActivity extends AppCompatActivity {
             }
         } else if (state == BoardTrackingResult.State.LOW_CONFIDENCE) {
             assistantMessage.setText("Assistant · Keep the board fully visible and reduce motion.");
-            narrator.speak("board-low-confidence",
-                    "Please keep the breadboard fully visible and reduce movement.");
             sendAgentGuidance(1, "Hold the board steady");
         } else {
             assistantMessage.setText("Assistant · I lost the board. Bring it back into view.");
-            narrator.speak("board-lost", "I lost the breadboard. Please bring it back into view.");
             sendAgentGuidance(3, "Breadboard not visible");
         }
     }
@@ -1266,6 +1436,10 @@ public class MainActivity extends AppCompatActivity {
         if (currentAgent != null) {
             assistantMessage.setText("Assistant · Let me look at your board…");
             assistantInput.setText("");
+            // Asking about the current problem is a request for more help.
+            hintLevel = hintLadder.askedForHelp(SystemClock.elapsedRealtime());
+            reportedHintLevel = hintLevel;   // the answer gives this level's help
+            narrator.interrupt();
             currentAgent.ask(question);
             return;
         }
@@ -1343,7 +1517,9 @@ public class MainActivity extends AppCompatActivity {
         if (display == null || left == null || right == null || calibrationEye >= 0) return;
         if (result.hasDisplayPose()) {
             float[] outline = result.outlineOrBoard();
-            display.showBoard(left.mapAll(outline), right.mapAll(outline));
+            float[] hint = hintFrameCorners;
+            display.showBoard(left.mapAll(outline), right.mapAll(outline),
+                    hint == null ? null : left.mapAll(hint), hint == null ? null : right.mapAll(hint));
             boardOverlayShown = true;
         } else if (boardOverlayShown) {
             display.clearBoard();
@@ -1619,10 +1795,12 @@ public class MainActivity extends AppCompatActivity {
             @Override public void onProgress(AssemblyAgent.Progress progress) {
                 runOnUiThread(() -> showAgentProgress(progress));
             }
-            @Override public void onReply(String text) {
+            @Override public void onReply(String text, boolean answer) {
                 runOnUiThread(() -> {
                     assistantMessage.setText("Assistant · " + text);
-                    narrator.speak("agent-" + System.nanoTime(), text, true);
+                    String key = "agent-" + System.nanoTime();
+                    if (answer) narrator.speakAnswer(key, text);
+                    else narrator.speak(key, text, true);
                 });
             }
             @Override public void onError(String message) {
@@ -1653,10 +1831,34 @@ public class MainActivity extends AppCompatActivity {
         long now = SystemClock.elapsedRealtime();
         float activity = activityMeter.update(sample, result);
         String trigger = scanTriggers.onSample(result.hasReliablePose(), activity, now);
+        float floor = scanTriggers.noiseFloor();
+        // Hands count as working only on sustained activity: a single busy sample is usually a
+        // head movement, not hands on the board.
+        if (activity >= 0 && activity > floor * 2.5f && activity > floor + 6f) {
+            if (++busySamples >= BUSY_SAMPLES_FOR_WORK) lastHandsActiveMs = now;
+        } else if (activity >= 0) {
+            busySamples = 0;
+        }
+        // More help is due: let the assistant say it now rather than at the next check.
+        int level = hintLevel;
+        AssemblyAgent agentNow = agent;
+        if (level < reportedHintLevel) {
+            reportedHintLevel = level;
+        } else if (level > reportedHintLevel) {
+            if (level <= com.goeum.bonusglass.partb.scaffolding.HintLines.LAST_FIXED_LEVEL) {
+                speakFixedHint(level);
+                reportedHintLevel = level;
+            } else if (agentNow != null && agentNow.canObserve()) {
+                trigger = "hint_level";
+                reportedHintLevel = level;
+            }
+        }
         // A screen that turns on or goes dark is worth a look of its own: going dark after
         // wiring is the clearest sign of a swapped SDA/SCL pair or missing power.
-        com.goeum.bonusglass.partb.vision.OledScreenDetector.State oled = latestOled;
-        if (oled != com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN
+        com.goeum.bonusglass.partb.vision.OledScreenDetector.State oled = screenState();
+        // Without power a dark screen is what a screen should be.
+        boolean unpoweredDark = oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.DARK && !arduinoReporting;
+        if (oled != com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN && !unpoweredDark
                 && oled != reportedOled) {
             // A screen that is dark when first seen counts too: with swapped wires it never
             // lights at all. Another trigger this sample already carries the screen state.
@@ -1665,6 +1867,16 @@ public class MainActivity extends AppCompatActivity {
                 trigger = oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.LIT
                         ? "screen_lit" : "screen_dark";
             }
+        }
+        if (agentNow != null) agentNow.noteBoardState(boardChangeKey(), now);
+        // Asked for only once the hands have left the board: mid-wiring it would be a nuisance.
+        boolean handsAway = lastHandsActiveMs < 0 || now - lastHandsActiveMs >= HANDS_RECENT_MS;
+        buttonCheckReady = handsAway && buttonMemory.all().size() >= 2
+                && reportedOled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.LIT;
+        if (agentNow != null && buttonCheckThread == null
+                && "arduino-dino-game".equals(activeCircuit.id)) {
+            buttonCheckThread = new Thread(() -> runButtonCheck(agentNow), "button-check");
+            buttonCheckThread.start();
         }
         if (activity >= 0) {
             Log.d("BoardActivity", String.format(Locale.US, "activity=%.1f floor=%.1f",
@@ -1683,6 +1895,121 @@ public class MainActivity extends AppCompatActivity {
         Log.i("ScanTrigger", trigger);
         AssemblyAgent currentAgent = agent;
         if (currentAgent != null) currentAgent.observe(snapshot, now);
+    }
+
+    /**
+     * Follows the Arduino for the whole game circuit session. Whether it reports at all says
+     * whether it has power, which decides if a dark screen means anything. With the screen
+     * working, the buttons are what is left that the camera cannot judge: their signal wires
+     * leave the board. Presses are read from the Arduino, so this uses no model call.
+     */
+    private void runButtonCheck(AssemblyAgent source) {
+        long lastPress = -1;
+        boolean started = false;
+        try {
+            // Reading goes on after the check: the Arduino keeps settling whether the screen works.
+            while (agent == source) {
+                try {
+                    org.json.JSONObject feed = source.arduinoFeed();
+                    arduinoReporting = feed.optBoolean("available", false);
+                    arduinoDisplayAnswers = feed.optBoolean("display_answers", false);
+                    // Unplugging for a moment should not undo what was already shown to work.
+                    if (arduinoReporting) arduinoDisplayProven = arduinoDisplayAnswers;
+                    org.json.JSONArray presses = feed.optJSONArray("presses");
+                    int count = presses == null ? 0 : presses.length();
+                    if (arduinoReporting && buttonCheckReady && !started) {
+                        started = true;
+                        // Presses from before the request say nothing about this check.
+                        if (count > 0) lastPress = presses.getJSONObject(count - 1).getLong("id");
+                        sayButtonCheck(buttonCheck.start());
+                    } else if (started && !buttonCheck.done()) {
+                        for (int i = 0; i < count; i++) {
+                            org.json.JSONObject press = presses.getJSONObject(i);
+                            if (press.getLong("id") <= lastPress) continue;
+                            lastPress = press.getLong("id");
+                            Log.i("Scaffolding", "button check: press on " + press.getString("pin"));
+                            sayButtonCheck(buttonCheck.onPress(press.getString("pin")));
+                        }
+                    }
+                } catch (IOException | org.json.JSONException error) {
+                    arduinoReporting = false;   // no news is not a wiring problem
+                }
+                Thread.sleep(500);
+            }
+        } catch (InterruptedException stop) {
+            Thread.currentThread().interrupt();
+        } finally {
+            arduinoReporting = false;
+        }
+    }
+
+    private void sayButtonCheck(String line) {
+        if (line == null) return;
+        Log.i("Scaffolding", "button check: " + line);
+        sendAgentGuidance(1, line);
+        runOnUiThread(() -> {
+            assistantMessage.setText("Assistant · " + line);
+            narrator.speak("button-check-" + System.nanoTime(), line, true);
+        });
+    }
+
+    /** Help levels 1 to 3 are fixed sentences, so they cost no model call. */
+    private void speakFixedHint(int level) {
+        boolean hasBox = hintBox != null;
+        String line = com.goeum.bonusglass.partb.scaffolding.HintLines.spoken(hintProblem, level, hasBox);
+        if (line == null) return;
+        Log.i("Scaffolding", "fixed hint at level " + level + ": " + line);
+        sendAgentGuidance(level, com.goeum.bonusglass.partb.scaffolding.HintLines.glassesNote(level, hasBox));
+        runOnUiThread(() -> {
+            assistantMessage.setText("Assistant · " + line);
+            narrator.speak("hint-" + System.nanoTime(), line, true);
+        });
+    }
+
+    /** What the circuit looks like now, leaving out what varies with no change on the board. */
+    private String boardChangeKey() {
+        List<String> jumpers = new ArrayList<>();
+        for (JumperWireDetector.Jumper j : jumperMemory.all()) {
+            jumpers.add(j.color + " " + j.holeA + "-" + j.holeB);
+        }
+        java.util.Collections.sort(jumpers);
+        ResistorDetectionResult resistor = resistorMemory.current();
+        return jumpers + "|" + (resistor == null ? "" : resistor.terminalA + "-" + resistor.terminalB)
+                + "|" + (ledMemory.current() != null) + "|" + buttonMemory.all().size()
+                + "|" + PowerLeadDetector.summary(positiveMemory.current(), groundMemory.current())
+                + "|" + reportedOled + "|" + wireDetector.hasBaseline();
+    }
+
+    /** What has been detected, in a corner of the phone video and the glasses view. */
+    private void updateDetectedList(List<JumperWireDetector.Jumper> jumpers, boolean led,
+                                    boolean button, boolean supply, boolean ground) {
+        List<String> parts = new ArrayList<>();
+        if (resistorMemory.current() != null) parts.add("Resistor");
+        if (led) parts.add("LED");
+        int buttons = Math.max(buttonMemory.all().size(), button ? 1 : 0);
+        if (buttons > 0) parts.add(buttons == 1 ? "Button" : buttons + " buttons");
+        if (reportedOled != null && circuitHasOled) {
+            parts.add(reportedOled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.LIT
+                    ? "Screen on" : "Screen off");
+        }
+        if (supply) parts.add("+5V wire");
+        if (ground) parts.add("GND wire");
+        List<String> wires = new ArrayList<>();
+        for (JumperWireDetector.Jumper j : jumpers) {
+            wires.add(capitalize(j.color) + " " + j.holeA + "-" + j.holeB);
+        }
+        String list = com.goeum.bonusglass.partb.DetectedPartsList.text(parts, wires);
+        if (!list.equals(shownPartsList)) {
+            shownPartsList = list;
+            detectedPartsList.setText(list);
+            detectedPartsList.setVisibility(list.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        GlassesDisplayClient display = glassesDisplay;
+        String glasses = com.goeum.bonusglass.partb.DetectedPartsList.glassesText(parts, jumpers.size());
+        if (display != null && !glasses.equals(sentGlassesPartsList)) {
+            sentGlassesPartsList = glasses;
+            display.showParts(glasses);
+        }
     }
 
     private void updateBoardOrientationLabel() {
@@ -1723,16 +2050,35 @@ public class MainActivity extends AppCompatActivity {
                 partsReport, jpeg, tracked);
     }
 
+    /** The camera misjudges a lit screen now and then; the Arduino's own reply settles it. */
+    private com.goeum.bonusglass.partb.vision.OledScreenDetector.State screenState() {
+        com.goeum.bonusglass.partb.vision.OledScreenDetector.State seen = latestOled;
+        return seen == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.DARK && arduinoReporting && arduinoDisplayAnswers
+                ? com.goeum.bonusglass.partb.vision.OledScreenDetector.State.LIT : seen;
+    }
+
     /** Parts only some circuits have, worded for the model; empty when there are none. */
     private String extraPartsReport() {
         List<String> lines = new ArrayList<>();
         if (circuitHasOled) {
-            switch (latestOled) {
+            switch (screenState()) {
                 case LIT: lines.add("OLED screen: lit"); break;
                 case DARK: lines.add("OLED screen: module seen, screen dark (not lit; if the "
                         + "Arduino is powered, the SDA/SCL or power wiring is likely wrong)"); break;
                 default: lines.add("OLED screen: not seen");
             }
+        }
+        if (hintProblem != null) {
+            StringBuilder hint = new StringBuilder("help level ").append(hintLevel)
+                    .append(" of 4 for problem '").append(hintProblem).append('\'');
+            double[] box = hintBox;
+            if (box != null && hintLevel >= 2) {
+                hint.append(String.format(Locale.US,
+                        "; a yellow box is shown on the board around columns %d-%d, %s",
+                        Math.max(1, (int) Math.round(box[0])), (int) Math.round(box[2]),
+                        describeRows(box[1], box[3])));
+            }
+            lines.add(hint.toString());
         }
         int buttons = buttonMemory.all().size();
         if (activeCircuit != null && "arduino-dino-game".equals(activeCircuit.id)) {
@@ -1742,6 +2088,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showAgentProgress(AssemblyAgent.Progress progress) {
+        // On the game circuit the panel shows what the Arduino measured; a model's estimate
+        // would only flicker over it.
+        if ("arduino-dino-game".equals(activeCircuit.id)) return;
         int total = activeCircuit.referenceNets.size();
         int done = progress.completed.size();
         coverageSummary.setText(String.format(Locale.US,
@@ -1780,12 +2129,15 @@ public class MainActivity extends AppCompatActivity {
                 assistantMicButton.setText("Mic");
                 ArrayList<String> matches = results.getStringArrayList(
                         SpeechRecognizer.RESULTS_RECOGNITION);
-                if (matches != null && !matches.isEmpty()) {
+                boolean asked = matches != null && !matches.isEmpty();
+                endVoiceQuestion(asked);
+                if (asked) {
                     assistantInput.setText(matches.get(0));
                     answerCircuitQuestion();
                 }
             }
             @Override public void onError(int error) {
+                endVoiceQuestion(false);
                 assistantMicButton.setText("Mic");
                 assistantMessage.setText("Assistant · I could not understand that. Please try again.");
             }
@@ -1805,7 +2157,22 @@ public class MainActivity extends AppCompatActivity {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 41);
             return;
         }
+        if (voiceListening) {          // a second tap means "I'm done talking"
+            speechRecognizer.stopListening();
+            return;
+        }
+        voiceListening = true;
+        narrator.startListening();     // stops anything playing so the mic doesn't hear it
+        AssemblyAgent currentAgent = agent;
+        if (currentAgent != null) currentAgent.setLearnerSpeaking(true);
         speechRecognizer.startListening(speechIntent);
+    }
+
+    private void endVoiceQuestion(boolean asked) {
+        voiceListening = false;
+        narrator.stopListening(asked);
+        AssemblyAgent currentAgent = agent;
+        if (currentAgent != null) currentAgent.setLearnerSpeaking(false);
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions,

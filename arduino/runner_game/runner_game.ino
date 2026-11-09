@@ -244,7 +244,23 @@ void selfCheck() {
   report(line);
 }
 
+// An upload resets the Arduino but not the display. If that cut a transfer short, the display
+// can keep holding SDA low and never answer again until the power is cycled. Clocking SCL a
+// few times lets it finish the byte and release the bus. (SDA/SCL are A4/A5 on the UNO R4.)
+void freeI2cBus() {
+  pinMode(A4, INPUT_PULLUP);
+  pinMode(A5, OUTPUT);
+  for (int i = 0; i < 9 && digitalRead(A4) == LOW; i++) {
+    digitalWrite(A5, LOW);
+    delayMicroseconds(5);
+    digitalWrite(A5, HIGH);
+    delayMicroseconds(5);
+  }
+  pinMode(A5, INPUT_PULLUP);
+}
+
 void setup() {
+  freeI2cBus();
   pinMode(JUMP_PIN, INPUT_PULLUP);
   pinMode(DUCK_PIN, INPUT_PULLUP);
   pinMode(LED_BUILTIN, OUTPUT);

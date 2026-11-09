@@ -33,13 +33,13 @@ def main():
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     sock.bind(("0.0.0.0", PORT))
     sock.settimeout(10)
-    print(f"UDP {PORT}에서 Arduino 메시지를 기다리는 중... (Ctrl+C로 끝)")
+    print(f"UDP {PORT}에서 Arduino 메시지를 기다리는 중... (Ctrl+C로 끝)", flush=True)
     while True:
         try:
             data, sender = sock.recvfrom(512)
-            print(time.strftime("%H:%M:%S"), sender[0], data.decode(errors="replace").strip())
+            print(time.strftime("%H:%M:%S"), sender[0], data.decode(errors="replace").strip(), flush=True)
         except socket.timeout:
-            print(time.strftime("%H:%M:%S"), "10초 동안 아무것도 안 옴")
+            print(time.strftime("%H:%M:%S"), "10초 동안 아무것도 안 옴", flush=True)
 
 
 if __name__ == "__main__":

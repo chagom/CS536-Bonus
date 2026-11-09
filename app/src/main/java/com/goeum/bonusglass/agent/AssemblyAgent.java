@@ -1,6 +1,7 @@
 package com.goeum.bonusglass.agent;
 
 import android.util.Base64;
+import android.os.SystemClock;
 import android.util.Log;
 
 import com.goeum.bonusglass.partb.circuit.CircuitDefinition;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Voice tutor for one assembly session. The model runs behind the laptop agent server
@@ -40,7 +42,8 @@ public final class AssemblyAgent {
         BoardSnapshot sharpen(BoardSnapshot snapshot);
         void showOnGlasses(int level, String message);
         void onProgress(Progress progress);
-        void onReply(String text);
+        /** @param answer true when this answers the learner's question */
+        void onReply(String text, boolean answer);
         void onError(String message);
         void onBusyChanged(boolean busy);
     }
@@ -74,7 +77,9 @@ public final class AssemblyAgent {
     private final AtomicBoolean busy = new AtomicBoolean();
     private volatile long lastVisualQuestionMs;
     private volatile BoardSnapshot latestSnapshot;
-    private volatile String lastModelState;
+    private final ModelCallGate gate = new ModelCallGate();
+    private final AtomicLong questionsAsked = new AtomicLong();
+    private volatile boolean learnerSpeaking;
     private String sessionId;
 
     public AssemblyAgent(String serverUrl, CircuitDefinition circuit, Host host) {
@@ -86,6 +91,8 @@ public final class AssemblyAgent {
 
     /** A question or remark from the learner. Text questions reuse the latest circuit summary. */
     public void ask(String userText) {
+        long asked = questionsAsked.incrementAndGet();
+        gate.noteQuestion(SystemClock.elapsedRealtime());
         worker.execute(() -> {
             boolean needsImage = asksAboutWhatIsVisible(userText)
                     && System.currentTimeMillis() - lastVisualQuestionMs >= MIN_VISUAL_QUESTION_GAP_MS;
@@ -101,31 +108,48 @@ public final class AssemblyAgent {
                         "no board observation has been made yet")
                         : previous.withoutImage();
             }
-            runTurn("user", userText, snapshot);
+            runTurn("user", userText, snapshot, asked);
         });
     }
 
+    /** The latest board reading, for every tracking sample. */
+    public void noteBoardState(String state, long nowMs) {
+        gate.noteState(state, nowMs);
+    }
+
+    /** While the learner is speaking a question, automatic looks do not call the model. */
+    public void setLearnerSpeaking(boolean speaking) {
+        learnerSpeaking = speaking;
+    }
+
+    /** Whether an automatic look could reach the model right now. */
+    public boolean canObserve() {
+        return !learnerSpeaking && !busy.get();
+    }
+
     /**
-     * The local vision/graph pipeline may inspect the board continuously, but the LLM only sees
-     * a first observation or a materially changed board. Periodic heartbeats never call it.
+     * The local vision pipeline inspects the board continuously; {@link ModelCallGate} decides
+     * which of those looks are worth a model call.
      */
     public void observe(BoardSnapshot snapshot, long nowMs) {
         latestSnapshot = snapshot;
-        if (ScanTriggerPolicy.PERIODIC.equals(snapshot.trigger)) return;
-        if (busy.get()) return;
-        String state = modelState(snapshot);
-        boolean firstObservation = lastModelState == null;
-        boolean changed = !state.equals(lastModelState);
-        if (!firstObservation && !changed) return;
-        lastModelState = state;
-        worker.execute(() -> runTurn("event", null, snapshot));
+        if (!canObserve()) return;
+        String trigger = gate.admit(snapshot.trigger, nowMs);
+        if (trigger == null) return;
+        BoardSnapshot outgoing = snapshot.withTrigger(trigger);
+        long asked = questionsAsked.get();
+        worker.execute(() -> {
+            // A question came in first: its turn carries the board state, so skip this call.
+            if (questionsAsked.get() == asked) runTurn("event", null, outgoing, asked);
+        });
     }
 
     public void shutdown() {
         worker.shutdownNow();
     }
 
-    private void runTurn(String kind, String text, BoardSnapshot snapshot) {
+    /** @param asked the question count when this turn began; a later question silences its reply */
+    private void runTurn(String kind, String text, BoardSnapshot snapshot, long asked) {
         setBusy(true);
         try {
             // A high-resolution still is only useful when this request will carry an image.
@@ -147,10 +171,10 @@ public final class AssemblyAgent {
                 if (error.status != 404) throw error;
                 // The server restarted and forgot the session; start a new one and retry once.
                 sessionId = null;
-                runTurn(kind, text, snapshot);
+                runTurn(kind, text, snapshot, asked);
                 return;
             }
-            applyReply(reply);
+            applyReply(reply, "user".equals(kind), asked);
         } catch (ServerException error) {
             Log.e(TAG, "Agent server error " + error.status + ": " + error.getMessage());
             host.onError(friendlyServerError(error));
@@ -162,7 +186,7 @@ public final class AssemblyAgent {
         }
     }
 
-    private void applyReply(JSONObject reply) {
+    private void applyReply(JSONObject reply, boolean answer, long asked) {
         JSONObject progress = reply.optJSONObject("progress");
         if (progress != null) {
             host.onProgress(new Progress(stringList(progress.optJSONArray("completed")),
@@ -175,7 +199,22 @@ public final class AssemblyAgent {
             host.showOnGlasses(glasses.optInt("level", 2), glasses.optString("message", ""));
         }
         String speak = reply.isNull("speak") ? "" : reply.optString("speak", "").trim();
-        if (!speak.isEmpty()) host.onReply(speak);
+        if (!speak.isEmpty() && asked == questionsAsked.get()) host.onReply(speak, answer);
+    }
+
+    /** What the Arduino has reported lately; a plain read on the laptop, not a model call. */
+    public JSONObject arduinoFeed() throws IOException, JSONException {
+        HttpURLConnection connection =
+                (HttpURLConnection) new URL(serverUrl + "/v1/arduino").openConnection();
+        try {
+            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(CONNECT_TIMEOUT_MS);
+            int status = connection.getResponseCode();
+            if (status != 200) throw new IOException("HTTP " + status);
+            return new JSONObject(readAll(connection.getInputStream()));
+        } finally {
+            connection.disconnect();
+        }
     }
 
     private JSONObject post(String path, JSONObject body) throws IOException, JSONException {
@@ -294,12 +333,6 @@ public final class AssemblyAgent {
     }
 
     /** Ignores transient confidence values so a steady board does not re-trigger the LLM. */
-    private static String modelState(BoardSnapshot snapshot) {
-        String summary = snapshot.wireSummary == null ? "" : snapshot.wireSummary;
-        summary = summary.replaceAll("confidence [0-9.]+", "confidence");
-        return snapshot.boardTracked + "|" + snapshot.emptyBoardCaptured + "|" + summary;
-    }
-
     private void setBusy(boolean value) {
         busy.set(value);
         host.onBusyChanged(value);

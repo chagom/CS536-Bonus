@@ -29,6 +29,8 @@ log = logging.getLogger("agent_server")
 STALE_SECONDS = 3.0
 # How long a press stays worth mentioning.
 PRESS_MEMORY_SECONDS = 30.0
+# The same press can arrive twice, over USB and over Wi-Fi, and a contact can bounce.
+SAME_PRESS_SECONDS = 0.2
 
 
 class ArduinoLink:
@@ -37,7 +39,8 @@ class ArduinoLink:
         self.lock = threading.Lock()
         self.last_status_at = None
         self.oled = None          # "0x3C", "none", or None before the first STATUS
-        self.presses = []         # (time, "pin2" or "pin12")
+        self.presses = []         # (time, "pin2" or "pin12", running id)
+        self.press_count = 0
         self.source = None        # address of the last Wi-Fi sender
         self.thread = threading.Thread(target=self._run, name="arduino-link", daemon=True)
 
@@ -113,10 +116,25 @@ class ArduinoLink:
                 self.oled = fields.get("oled")
                 self.last_status_at = now
             elif line.startswith("PRESS "):
-                self.presses.append((now, line.split()[1]))
+                pin = line.split()[1]
+                if any(p[1] == pin and now - p[0] < SAME_PRESS_SECONDS for p in self.presses):
+                    return
+                self.press_count += 1
+                self.presses.append((now, pin, self.press_count))
                 self.presses = [p for p in self.presses if now - p[0] < PRESS_MEMORY_SECONDS]
 
     # ---- reporting ----
+    def feed(self, now=None):
+        """Recent presses for the phone's button check, with ids so it reads each one once."""
+        now = time.time() if now is None else now
+        with self.lock:
+            available = (self.last_status_at is not None
+                         and now - self.last_status_at <= STALE_SECONDS)
+            return {"available": available,
+                    "display_answers": available and self.oled not in (None, "none"),
+                    "presses": [{"id": i, "pin": pin} for t, pin, i in self.presses
+                                if now - t < PRESS_MEMORY_SECONDS]}
+
     def describe(self, now=None):
         """One line for the model, or None when no self-checking Arduino was ever seen."""
         now = time.time() if now is None else now
@@ -136,7 +154,7 @@ class ArduinoLink:
             recent = [p for p in self.presses if now - p[0] < PRESS_MEMORY_SECONDS]
             if recent:
                 parts.append("button presses arrived on " + ", ".join(
-                    "{} {:.0f} s ago".format(pin.replace("pin", "pin "), now - t) for t, pin in recent[-4:]))
+                    "{} {:.0f} s ago".format(pin.replace("pin", "pin "), now - t) for t, pin, _ in recent[-4:]))
             else:
                 parts.append("no button press in the last {:.0f} s".format(PRESS_MEMORY_SECONDS))
             return "Arduino self-check (measured on the Arduino itself, reliable): " + "; ".join(parts)

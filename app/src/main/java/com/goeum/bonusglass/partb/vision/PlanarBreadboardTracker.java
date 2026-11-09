@@ -397,7 +397,13 @@ public final class PlanarBreadboardTracker {
                 }
             }
             components.add(component);
-            if (largest == null || component.size() > largest.size()) largest = component;
+            // Only a regular group can be the board: with a hand over part of the board, the
+            // Arduino's scattered points can outnumber the holes still in view.
+            if (component.size() >= MIN_MERGE_CLUSTER
+                    && (largest == null || component.size() > largest.size())
+                    && regularity(component, spacing) >= MIN_MERGE_REGULARITY) {
+                largest = component;
+            }
         }
         if (largest == null) return null;
         largest = mergeNearbyComponents(largest, components, spacing * MERGE_DISTANCE_SPACINGS, spacing);

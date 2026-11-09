@@ -25,6 +25,17 @@ class SpeechLimitTest(unittest.TestCase):
         self.assertEqual("One. Two.", reply["speak"])
 
 
+class CallBudgetTest(unittest.TestCase):
+    def test_stops_at_the_limit(self):
+        budget = server.CallBudget(2)
+        self.assertEqual([True, True, False, False], [budget.take() for _ in range(4)])
+        self.assertEqual(2, budget.used)
+
+    def test_zero_means_no_limit(self):
+        budget = server.CallBudget(0)
+        self.assertTrue(all(budget.take() for _ in range(100)))
+
+
 class FakeResponse:
     def __init__(self, payload):
         self.payload = payload

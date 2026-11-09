@@ -33,6 +33,12 @@ public final class BoardSnapshot {
         this.imageSource = imageSource;
     }
 
+    /** Same observation under another trigger name. */
+    public BoardSnapshot withTrigger(String newTrigger) {
+        return new BoardSnapshot(newTrigger, boardTracked, trackingConfidence, emptyBoardCaptured,
+                wireSummary, jpeg, jpegIsRectified, imageSource);
+    }
+
     /** Same observation with a sharper, perspective-corrected board image from a still. */
     public BoardSnapshot withStillImage(byte[] rectifiedJpeg) {
         return new BoardSnapshot(trigger, boardTracked, trackingConfidence, emptyBoardCaptured,

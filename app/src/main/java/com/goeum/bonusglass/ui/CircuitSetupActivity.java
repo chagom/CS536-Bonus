@@ -36,13 +36,10 @@ public final class CircuitSetupActivity extends AppCompatActivity {
     private final List<CheckBox> materialChecks = new ArrayList<>();
     private CircuitDefinition selectedCircuit;
     private int step;
-    private VoiceNarrator narrator;
-    private Button muteButton;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_circuit_setup);
-        narrator = new VoiceNarrator(this);
 
         stepLabel = findViewById(R.id.setupStepLabel);
         selectStep = findViewById(R.id.circuitSelectStep);
@@ -55,8 +52,6 @@ public final class CircuitSetupActivity extends AppCompatActivity {
         inputModeChoices = findViewById(R.id.inputModeChoices);
         circuitIntroduction = findViewById(R.id.circuitIntroduction);
         readySummary = findViewById(R.id.readySummary);
-        muteButton = findViewById(R.id.setupMuteButton);
-        Button repeatButton = findViewById(R.id.setupRepeatButton);
 
         populateCircuits();
         inputModeChoices.setOnCheckedChangeListener((group, checkedId) -> {
@@ -64,12 +59,6 @@ public final class CircuitSetupActivity extends AppCompatActivity {
         });
         backButton.setOnClickListener(view -> moveBack());
         nextButton.setOnClickListener(view -> moveNext());
-        muteButton.setOnClickListener(view -> {
-            narrator.toggleMuted();
-            updateMuteLabel();
-        });
-        repeatButton.setOnClickListener(view -> narrator.repeat());
-        updateMuteLabel();
         showStep(0);
     }
 
@@ -90,11 +79,6 @@ public final class CircuitSetupActivity extends AppCompatActivity {
             selectedCircuit = selected == null ? null
                     : CircuitCatalog.find(String.valueOf(selected.getTag()));
             nextButton.setEnabled(selectedCircuit != null);
-            if (selectedCircuit != null) {
-                narrator.speak("circuit-" + selectedCircuit.id,
-                        "You selected the " + selectedCircuit.name
-                                + ". Next, let us check your materials.");
-            }
         });
     }
 
@@ -150,30 +134,14 @@ public final class CircuitSetupActivity extends AppCompatActivity {
         if (step == 0) {
             nextButton.setText("Next");
             nextButton.setEnabled(selectedCircuit != null);
-            narrator.speak("setup-select", "Hello. Let us begin a new circuit assembly. "
-                    + "Please select the circuit you would like to build.");
         } else if (step == 1) {
             nextButton.setText("Next");
             updateMaterialsReady();
-            narrator.speak("setup-materials-" + selectedCircuit.id,
-                    "Please check the materials shown on the screen. Select each item when it is ready.");
         } else {
             nextButton.setText("Start assembly");
             nextButton.setEnabled(true);
             updateReadySummary();
-            narrator.speak("setup-ready-" + selectedCircuit.id,
-                    "Everything is ready. Keep the power disconnected, place the entire breadboard "
-                            + "in view, and start the assembly when you are ready.");
         }
-    }
-
-    private void updateMuteLabel() {
-        muteButton.setText(narrator.isMuted() ? "Unmute" : "Mute");
-    }
-
-    @Override protected void onDestroy() {
-        narrator.shutdown();
-        super.onDestroy();
     }
 
     private void updateReadySummary() {

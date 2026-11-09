@@ -302,6 +302,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
      *  /display?mode=overlay|video   overlay hides the camera picture (see-through view)
      *  /calib?eye=left|right&x=&y=   shows a calibration cross in one eye; /calib?hide=1 hides it
      *  /overlay?left=8 floats&right=8 floats   board outline per eye; /overlay?clear=1
+     *      optional &hintLeft=8 floats&hintRight=8 floats   the assistant's yellow hint box
+     *  /parts?list=lines joined by newlines   detected parts in a corner; empty hides it
      * Coordinates are 0..1 within each eye's half of the display.
      */
     private String handleDisplayCommand(String path, java.util.Map<String, String> query) {
@@ -327,9 +329,21 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                 case "/overlay": {
                     float[] left = query.containsKey("clear") ? null : floats(query.get("left"));
                     float[] right = query.containsKey("clear") ? null : floats(query.get("right"));
+                    // Optional yellow hint box per eye; absent means none.
+                    float[] hintLeft = query.containsKey("clear") ? null : floats(query.get("hintLeft"));
+                    float[] hintRight = query.containsKey("clear") ? null : floats(query.get("hintRight"));
                     runOnUiThread(() -> {
-                        if (leftAlignment != null) leftAlignment.setBoard(left);
-                        if (rightAlignment != null) rightAlignment.setBoard(right);
+                        if (leftAlignment != null) { leftAlignment.setBoard(left); leftAlignment.setHint(hintLeft); }
+                        if (rightAlignment != null) { rightAlignment.setBoard(right); rightAlignment.setHint(hintRight); }
+                    });
+                    return "ok";
+                }
+                case "/parts": {
+                    String list = query.getOrDefault("list", "");
+                    String[] lines = list.isEmpty() ? null : list.split("\n");
+                    runOnUiThread(() -> {
+                        if (leftAlignment != null) leftAlignment.setParts(lines);
+                        if (rightAlignment != null) rightAlignment.setParts(lines);
                     });
                     return "ok";
                 }

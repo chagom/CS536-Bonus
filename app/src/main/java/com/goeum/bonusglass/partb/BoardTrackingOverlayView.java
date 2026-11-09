@@ -62,6 +62,14 @@ public final class BoardTrackingOverlayView extends View {
 
     private com.goeum.bonusglass.partb.vision.PartBodyDetector.Result parts;
 
+    private float[] hint;
+
+    /** The assistant's "look around here" box: four corners in normalized frame coordinates. */
+    public void setHint(float[] corners) {
+        hint = corners == null || corners.length != 8 ? null : corners.clone();
+        postInvalidate();
+    }
+
     public void setParts(com.goeum.bonusglass.partb.vision.PartBodyDetector.Result parts) {
         this.parts = parts;
         invalidate();
@@ -112,7 +120,8 @@ public final class BoardTrackingOverlayView extends View {
         drawPolygon(canvas, mapToView(result.outlineOrBoard()),
                 result.poseHeld ? Color.rgb(250, 204, 21) : Color.rgb(52, 211, 153), false);
         if (!result.hasReliablePose()) return;
-        drawPolygon(canvas, mapToView(result.regionCorners), Color.rgb(255, 214, 10), true);
+        // Yellow is kept for the assistant's hint box; the fixed search region is not drawn.
+        if (hint != null) drawPolygon(canvas, mapToView(hint), Color.rgb(255, 214, 10), true);
         if (wire != null && wire.detected && wire.imageEndpoints != null) {
             float[] endpoints = mapToView(wire.imageEndpoints);
             paint.setStyle(Paint.Style.STROKE);

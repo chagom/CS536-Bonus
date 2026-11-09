@@ -158,6 +158,20 @@
             android:clickable="false"
             android:focusable="false" />
 
+        <TextView
+            android:id="@+id/detectedPartsList"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_margin="6dp"
+            android:background="#99000000"
+            android:gravity="end"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="3dp"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
     </FrameLayout>
 
     <LinearLayout

@@ -42,8 +42,15 @@ public final class GlassesDisplayClient {
 
     /** Board outline per eye as x0,y0..x3,y3 in that eye's display coordinates. */
     public void showBoard(float[] left, float[] right) {
+        showBoard(left, right, null, null);
+    }
+
+    /** Board outline plus the assistant's yellow hint box per eye (null hint: none). */
+    public void showBoard(float[] left, float[] right, float[] hintLeft, float[] hintRight) {
         if (!overlayInFlight.compareAndSet(false, true)) return;
-        String path = "/overlay?left=" + csv(left) + "&right=" + csv(right);
+        String path = "/overlay?left=" + csv(left) + "&right=" + csv(right)
+                + (hintLeft != null && hintRight != null
+                ? "&hintLeft=" + csv(hintLeft) + "&hintRight=" + csv(hintRight) : "");
         worker.execute(() -> {
             try {
                 get(path);
@@ -51,6 +58,15 @@ public final class GlassesDisplayClient {
                 overlayInFlight.set(false);
             }
         });
+    }
+
+    /** The list of detected parts for the corner of the view, one per line; empty hides it. */
+    public void showParts(String lines) {
+        try {
+            send("/parts?list=" + java.net.URLEncoder.encode(lines, "UTF-8"));
+        } catch (java.io.UnsupportedEncodingException error) {
+            throw new AssertionError(error);
+        }
     }
 
     public void clearBoard() {

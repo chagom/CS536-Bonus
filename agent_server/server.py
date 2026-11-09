@@ -38,6 +38,9 @@ from prompt import build_system_prompt, limit_speech
 
 PORT = int(os.environ.get("AGENT_SERVER_PORT", "8095"))
 MAX_BODY_BYTES = 8 * 1024 * 1024
+# Paid model calls allowed per server start, so a stuck loop or a long rehearsal cannot run up
+# the bill. AGENT_MAX_MODEL_CALLS=0 removes the limit; restarting the server starts a new count.
+MAX_MODEL_CALLS = int(os.environ.get("AGENT_MAX_MODEL_CALLS", "30"))
 # Optional: keep every board image the model sees, for debugging and study records.
 SAVE_DIR = os.environ.get("AGENT_SERVER_SAVE_DIR")
 
@@ -62,6 +65,27 @@ arduino = None
 if os.environ.get("ARDUINO_LINK", "on") != "off":
     arduino = ArduinoLink(os.environ.get("ARDUINO_PORT")).start(
         int(os.environ.get("ARDUINO_UDP_PORT", "8097")))
+
+
+class CallBudget:
+    """Counts paid model calls; the dummy backend costs nothing and is never limited."""
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.used = 0
+        self.lock = threading.Lock()
+
+    def take(self):
+        with self.lock:
+            if self.limit > 0 and self.used >= self.limit:
+                return False
+            self.used += 1
+            return True
+
+
+budget = CallBudget(MAX_MODEL_CALLS if backend.name != "dummy" else 0)
+BUDGET_REPLY = {"speak": None, "progress": None,
+                "glasses": {"message": "Assistant call limit reached", "level": 0}}
 
 
 def validate_turn(body):
@@ -116,7 +140,11 @@ def normalize_reply(reply, circuit):
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
-            self.send_json(200, {"ok": True, "backend": backend.name})
+            self.send_json(200, {"ok": True, "backend": backend.name, "model_calls_used": budget.used,
+                                 "model_calls_limit": budget.limit})
+        elif self.path == "/v1/arduino":
+            self.send_json(200, arduino.feed() if arduino is not None
+                           else {"available": False, "presses": []})
         else:
             self.send_json(404, {"error": "not found"})
 
@@ -142,6 +170,10 @@ class Handler(BaseHTTPRequestHandler):
                 save_snapshot_image(body["session_id"], body)
                 if arduino is not None:
                     body["snapshot"]["arduino"] = arduino.describe()
+                if not budget.take():
+                    log.warning("model call limit reached (%d); no call made", budget.limit)
+                    self.send_json(200, BUDGET_REPLY)
+                    return
                 with session.lock:
                     reply = backend.respond(session.system_prompt, session.history, body)
                     reply = normalize_reply(reply, session.circuit)

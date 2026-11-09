@@ -28,6 +28,22 @@ class ArduinoLinkTest(unittest.TestCase):
         link.handle_line("PRESS pin12", now=100.2)
         self.assertIn("pin 12 0 s ago", link.describe(now=100.4))
 
+    def test_same_press_over_usb_and_wifi_counts_once(self):
+        link = ArduinoLink()
+        link.handle_line("PRESS pin2", now=100)
+        link.handle_line("PRESS pin2", now=100.05)
+        link.handle_line("PRESS pin12", now=100.06)
+        link.handle_line("PRESS pin2", now=101)
+        self.assertEqual([p["pin"] for p in link.feed(now=101)["presses"]], ["pin2", "pin12", "pin2"])
+
+    def test_feed_needs_a_recent_status(self):
+        link = ArduinoLink()
+        self.assertFalse(link.feed(now=100)["available"])
+        link.handle_line("STATUS oled=0x3c pin2=up pin12=up", now=100)
+        self.assertTrue(link.feed(now=101)["available"])
+        self.assertTrue(link.feed(now=101)["display_answers"])
+        self.assertFalse(link.feed(now=110)["available"])
+
     def test_old_presses_are_dropped(self):
         link = ArduinoLink()
         link.handle_line("PRESS pin2", now=10)

@@ -175,7 +175,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json(200, BUDGET_REPLY)
                     return
                 with session.lock:
+                    started = time.time()
                     reply = backend.respond(session.system_prompt, session.history, body)
+                    log.info("model took %.1f s", time.time() - started)
                     reply = normalize_reply(reply, session.circuit)
                     session.history.append({"turn": body, "reply": reply})
                 trigger = body["snapshot"].get("trigger")

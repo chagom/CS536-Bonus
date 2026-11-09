@@ -153,7 +153,9 @@ public final class AssemblyAgent {
         setBusy(true);
         try {
             // A high-resolution still is only useful when this request will carry an image.
+            long startedMs = SystemClock.elapsedRealtime();
             if (snapshot.jpeg != null) snapshot = host.sharpen(snapshot);
+            long sharpenedMs = SystemClock.elapsedRealtime();
             if (sessionId == null) {
                 JSONObject started = post("/v1/session",
                         new JSONObject().put("circuit", circuitJson(circuit)));
@@ -174,6 +176,8 @@ public final class AssemblyAgent {
                 runTurn(kind, text, snapshot, asked);
                 return;
             }
+            Log.i(TAG, kind + " turn: sharpen " + (sharpenedMs - startedMs) + " ms, reply "
+                    + (SystemClock.elapsedRealtime() - sharpenedMs) + " ms");
             applyReply(reply, "user".equals(kind), asked);
         } catch (ServerException error) {
             Log.e(TAG, "Agent server error " + error.status + ": " + error.getMessage());

@@ -6,6 +6,7 @@ import org.junit.Test;
 
 public class HintLadderTest {
     private static final long STEP = HintLadder.STEP_MS;
+    private static final long FIRST = HintLadder.FIRST_STEP_MS;
 
     @Test public void noProblemMeansNoHelp() {
         HintLadder ladder = new HintLadder();
@@ -16,9 +17,9 @@ public class HintLadderTest {
     @Test public void climbsOneLevelPerStepWhileStuck() {
         HintLadder ladder = new HintLadder();
         assertEquals(0, ladder.update("screen_dark", 0));
-        assertEquals(0, ladder.update("screen_dark", STEP - 1));
-        assertEquals(1, ladder.update("screen_dark", STEP));
-        assertEquals(2, ladder.update("screen_dark", 2 * STEP + 5));
+        assertEquals(0, ladder.update("screen_dark", FIRST - 1));
+        assertEquals(1, ladder.update("screen_dark", FIRST));
+        assertEquals(2, ladder.update("screen_dark", FIRST + STEP + 5));
         assertEquals(4, ladder.update("screen_dark", 9 * STEP));
     }
 
@@ -49,18 +50,18 @@ public class HintLadderTest {
     @Test public void handsOnTheBoardPauseTheClimb() {
         HintLadder ladder = new HintLadder();
         ladder.update("screen_dark", 0);
-        assertEquals(0, ladder.update("screen_dark", true, STEP * 3));
-        assertEquals(0, ladder.update("screen_dark", false, STEP * 4 - 1));
-        assertEquals(1, ladder.update("screen_dark", false, STEP * 4));
+        assertEquals(0, ladder.update("screen_dark", true, FIRST * 3));
+        assertEquals(0, ladder.update("screen_dark", false, FIRST * 4 - 1));
+        assertEquals(1, ladder.update("screen_dark", false, FIRST * 4));
     }
 
     @Test public void workingPausesWithoutLosingEarlierTime() {
         HintLadder ladder = new HintLadder();
         ladder.update("screen_dark", 0);
-        ladder.update("screen_dark", false, STEP / 2);          // half a step stuck
-        ladder.update("screen_dark", true, STEP / 2 + 60_000);   // a minute of work: paused
-        assertEquals(0, ladder.update("screen_dark", false, STEP + 60_000 - 1));
-        assertEquals(1, ladder.update("screen_dark", false, STEP + 60_000));
+        ladder.update("screen_dark", false, FIRST / 2);          // half a step stuck
+        ladder.update("screen_dark", true, FIRST / 2 + 60_000);   // a minute of work: paused
+        assertEquals(0, ladder.update("screen_dark", false, FIRST + 60_000 - 1));
+        assertEquals(1, ladder.update("screen_dark", false, FIRST + 60_000));
     }
 
     @Test public void askingWithNothingWrongGivesNoLevel() {

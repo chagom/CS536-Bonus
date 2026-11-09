@@ -15,7 +15,9 @@ package com.goeum.bonusglass.partb.scaffolding;
  */
 public final class HintLadder {
     public static final int MAX_LEVEL = 4;
-    /** Time the same problem must stay unsolved before help climbs one level. */
+    /** How long a problem must stand before the first help: pausing to think is not being stuck. */
+    public static final long FIRST_STEP_MS = 40_000L;
+    /** Time the same problem must stay unsolved before help climbs each further level. */
     public static final long STEP_MS = 20_000L;
 
     private String problem;
@@ -54,9 +56,9 @@ public final class HintLadder {
             levelSinceMs += sinceLast;   // the time spent working does not count
             return level;
         }
-        while (level < MAX_LEVEL && nowMs - levelSinceMs >= STEP_MS) {
+        while (level < MAX_LEVEL && nowMs - levelSinceMs >= (level == 0 ? FIRST_STEP_MS : STEP_MS)) {
+            levelSinceMs += level == 0 ? FIRST_STEP_MS : STEP_MS;
             level++;
-            levelSinceMs += STEP_MS;
         }
         return level;
     }

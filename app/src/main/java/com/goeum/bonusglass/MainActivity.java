@@ -167,6 +167,8 @@ public class MainActivity extends AppCompatActivity {
     private volatile boolean arduinoReporting;
     private volatile boolean arduinoDisplayAnswers;
     private volatile boolean buttonCheckReady;
+    private final com.goeum.bonusglass.partb.scaffolding.StallWatch stallWatch =
+            new com.goeum.bonusglass.partb.scaffolding.StallWatch();
     private volatile boolean arduinoDisplayProven;
     // What the checklist and the model are told; the overlay draws only the current sightings,
     // because a remembered position no longer matches the picture once the camera moves.
@@ -1343,6 +1345,7 @@ public class MainActivity extends AppCompatActivity {
         oledDetector.reset();
         latestOled = com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN;
         hintLadder.reset();
+        stallWatch.reset();
         hintLevel = 0;
         hintProblem = null;
         hintBox = null;
@@ -1869,6 +1872,14 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (agentNow != null) agentNow.noteBoardState(boardChangeKey(), now);
+        boolean handsOn = lastHandsActiveMs >= 0 && now - lastHandsActiveMs < HANDS_RECENT_MS;
+        boolean allWorking = buttonCheck.done() && arduinoDisplayProven;
+        // Jumper counts only: hole names wobble with no change on the board.
+        String coarseBoard = jumperMemory.all().size() + "|" + buttonMemory.all().size() + "|" + reportedOled;
+        if (agentNow != null && stallWatch.update(coarseBoard, handsOn,
+                result.hasReliablePose() && hintProblem == null && !allWorking, now)) {
+            sayOfferOfHelp();
+        }
         // Asked for only once the hands have left the board: mid-wiring it would be a nuisance.
         boolean handsAway = lastHandsActiveMs < 0 || now - lastHandsActiveMs >= HANDS_RECENT_MS;
         buttonCheckReady = handsAway && buttonMemory.all().size() >= 2
@@ -1950,6 +1961,16 @@ public class MainActivity extends AppCompatActivity {
         runOnUiThread(() -> {
             assistantMessage.setText("Assistant · " + line);
             narrator.speak("button-check-" + System.nanoTime(), line, true);
+        });
+    }
+
+    private void sayOfferOfHelp() {
+        String line = "Need a hand?";
+        Log.i("Scaffolding", "offer of help after a long pause");
+        sendAgentGuidance(1, line);
+        runOnUiThread(() -> {
+            assistantMessage.setText("Assistant · " + line);
+            narrator.speak("offer-" + System.nanoTime(), line, true);
         });
     }
 

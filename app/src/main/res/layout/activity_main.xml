@@ -99,6 +99,39 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="56dp"
+        android:orientation="horizontal">
+
+        <EditText
+            android:id="@+id/assistantServer"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="2"
+            android:backgroundTint="#246BFD"
+            android:hint="Assistant server URL"
+            android:inputType="textUri"
+            android:singleLine="true"
+            android:textColor="#172033"
+            android:textColorHint="#87909F"
+            android:textSize="14sp" />
+
+        <EditText
+            android:id="@+id/assistantCode"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:backgroundTint="#246BFD"
+            android:hint="Access code"
+            android:inputType="textPassword"
+            android:singleLine="true"
+            android:textColor="#172033"
+            android:textColorHint="#87909F"
+            android:textSize="14sp" />
+
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
         android:layout_marginTop="12dp"
         android:orientation="horizontal">
 

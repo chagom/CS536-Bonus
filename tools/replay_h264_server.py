@@ -14,8 +14,14 @@ Usage:
 Then force-stop the phone app and connect to http://127.0.0.1:8081/h264 as usual. Removing a
 forward does not close a stream already running over it, so a connected app would stay on
 the live glasses video.
+
+Over Wi-Fi, standing in for the glasses (phone and laptop on the same network, no cable):
+    python3 tools/replay_h264_server.py <recording> --wifi
+and connect the phone to the address it prints. Anyone on that network can then watch the
+recording, so use it only for test recordings.
 """
 import argparse
+import subprocess
 import glob
 import itertools
 import socket
@@ -97,25 +103,33 @@ def serve_control(client, stills):
                        + str(len(jpeg)).encode() + b"\r\nConnection: close\r\n\r\n" + jpeg)
 
 
-def listen(port, handler):
+def listen(port, handler, host="127.0.0.1"):
     server = socket.socket()
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind(("127.0.0.1", port))
+    server.bind((host, port))
     server.listen()
     while True:
         client, _ = server.accept()
         threading.Thread(target=handler, args=(client,), daemon=True).start()
 
 
-def main(path, start=0, end=None):
+def wifi_address():
+    out = subprocess.run(["ipconfig", "getifaddr", "en0"], capture_output=True, text=True).stdout
+    return out.strip() or "NO-WI-FI-ADDRESS"
+
+
+def main(path, start=0, end=None, wifi=False):
     headers, packets = load(path)
     packets = clip(packets, start, end)
     stills = sorted(glob.glob(path.rsplit(".", 1)[0] + "_still*.jpg"))
+    host = "0.0.0.0" if wifi else "127.0.0.1"
     print(f"{len(packets)} packets; {len(stills)} stills; serving :8081/h264 and :8082/snapshot")
+    print("Streaming URL for the phone: http://%s:8081/h264" % (wifi_address() if wifi else "127.0.0.1"))
     if stills:
         cycle = itertools.cycle(stills)
-        threading.Thread(target=listen, args=(8082, lambda c: serve_control(c, cycle)), daemon=True).start()
-    listen(8081, lambda c: serve_stream(c, headers, packets))
+        threading.Thread(target=listen, args=(8082, lambda c: serve_control(c, cycle), host),
+                         daemon=True).start()
+    listen(8081, lambda c: serve_stream(c, headers, packets), host)
 
 
 if __name__ == "__main__":
@@ -123,5 +137,7 @@ if __name__ == "__main__":
     parser.add_argument("recording")
     parser.add_argument("--start", type=float, default=0)
     parser.add_argument("--end", type=float)
+    parser.add_argument("--wifi", action="store_true",
+                        help="serve on this laptop's network address instead of USB-only localhost")
     options = parser.parse_args()
-    main(options.recording, options.start, options.end)
+    main(options.recording, options.start, options.end, options.wifi)

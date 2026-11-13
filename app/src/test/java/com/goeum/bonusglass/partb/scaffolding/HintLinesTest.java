@@ -35,4 +35,11 @@ public class HintLinesTest {
             assertTrue(HintLines.glassesNote(level, false).length() < 40);
         }
     }
+
+    @org.junit.Test public void doubtsPowerTheAssistantOnlyCheckedByEye() {
+        org.junit.Assert.assertNotNull(HintLines.powerRecheck("display stays dark", 1, true));
+        org.junit.Assert.assertNull(HintLines.powerRecheck("display stays dark", 1, false));
+        org.junit.Assert.assertNull(HintLines.powerRecheck("display stays dark", 2, true));
+        org.junit.Assert.assertNull(HintLines.powerRecheck("button wires swapped, jump", 1, true));
+    }
 }

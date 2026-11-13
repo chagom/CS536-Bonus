@@ -8,7 +8,9 @@ and on every press
 
 Lines arrive two ways, and both feed the same state:
 - USB serial: the port is found automatically (/dev/cu.usbmodem*) unless ARDUINO_PORT is set,
-  and is opened again after the board is unplugged.
+  and is opened again after the board is unplugged. It is held only while the phone asks for
+  Arduino reports, and let go after IDLE_RELEASE_SECONDS without a request, so uploading a sketch
+  from the Arduino IDE works whenever no session is running.
 - Wi-Fi: UDP datagrams on ARDUINO_UDP_PORT (default 8097), one line each, when the sketch has a
   secrets.h. Only these status lines are accepted; nothing else is read from the network.
 Only Python's standard library is used.
@@ -17,6 +19,7 @@ Only Python's standard library is used.
 import socket
 
 import glob
+import select
 import logging
 import os
 import termios
@@ -31,6 +34,8 @@ STALE_SECONDS = 3.0
 PRESS_MEMORY_SECONDS = 30.0
 # The same press can arrive twice, over USB and over Wi-Fi, and a contact can bounce.
 SAME_PRESS_SECONDS = 0.2
+# Let go of the USB port after this long without a request for Arduino reports.
+IDLE_RELEASE_SECONDS = 15.0
 
 
 class ArduinoLink:
@@ -42,6 +47,7 @@ class ArduinoLink:
         self.presses = []         # (time, "pin2" or "pin12", running id)
         self.press_count = 0
         self.source = None        # address of the last Wi-Fi sender
+        self.wanted_at = None     # when the phone last asked for Arduino reports
         self.thread = threading.Thread(target=self._run, name="arduino-link", daemon=True)
 
     def start(self, udp_port=None):
@@ -69,6 +75,14 @@ class ArduinoLink:
                     log.info("arduino reports arriving over Wi-Fi from %s", sender[0])
 
     # ---- reading ----
+    def want(self, now=None):
+        """Someone needs Arduino reports: open (or keep) the USB port."""
+        self.wanted_at = time.time() if now is None else now
+
+    def wanted(self, now=None):
+        now = time.time() if now is None else now
+        return self.wanted_at is not None and now - self.wanted_at < IDLE_RELEASE_SECONDS
+
     def _find_port(self):
         if self.port:
             return self.port if os.path.exists(self.port) else None
@@ -77,7 +91,7 @@ class ArduinoLink:
 
     def _run(self):
         while True:
-            port = self._find_port()
+            port = self._find_port() if self.wanted() else None
             if not port:
                 time.sleep(1)
                 continue
@@ -97,7 +111,9 @@ class ArduinoLink:
             termios.tcsetattr(fd, termios.TCSANOW, attrs)
             log.info("arduino link reading %s", port)
             pending = b""
-            while True:
+            while self.wanted():
+                if not select.select([fd], [], [], 1.0)[0]:
+                    continue
                 chunk = os.read(fd, 256)
                 if not chunk:
                     raise OSError("port closed")
@@ -105,6 +121,7 @@ class ArduinoLink:
                 while b"\n" in pending:
                     line, pending = pending.split(b"\n", 1)
                     self.handle_line(line.decode(errors="replace").strip())
+            log.info("arduino link let go of %s (no requests for %.0f s)", port, IDLE_RELEASE_SECONDS)
         finally:
             os.close(fd)
 
@@ -126,6 +143,7 @@ class ArduinoLink:
     # ---- reporting ----
     def feed(self, now=None):
         """Recent presses for the phone's button check, with ids so it reads each one once."""
+        self.want(now)
         now = time.time() if now is None else now
         with self.lock:
             available = (self.last_status_at is not None
@@ -137,6 +155,7 @@ class ArduinoLink:
 
     def describe(self, now=None):
         """One line for the model, or None when no self-checking Arduino was ever seen."""
+        self.want(now)
         now = time.time() if now is None else now
         with self.lock:
             if self.last_status_at is None:

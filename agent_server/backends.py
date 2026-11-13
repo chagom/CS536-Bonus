@@ -86,6 +86,15 @@ class DummyBackend(Backend):
                 "progress": None,
                 "glasses": {"message": "Model not connected", "level": 0},
             }
+        if has_image and "screen dark" in str(snapshot.get("wire_summary")):
+            # Lets the phone's handling of a look be tried without a paid model.
+            return {
+                "speak": "The two wires at the display look crossed. Want a hint?",
+                "progress": None,
+                "glasses": {"message": "Display wires crossed?", "level": 1},
+                "look": {"seen": "Dummy look: display wires", "kind": "notice", "holes": ["E14", "E17"],
+                         "also_seen": ["white wire, Arduino 5V to + rail"], "checked": ["plus5v"]},
+            }
         if snapshot.get("trigger") == "board_found":
             return {
                 "speak": "I can see the breadboard. The assistant model is not connected yet.",
@@ -123,6 +132,10 @@ class OpenAIBackend(Backend):
         legacy_model = os.environ.get("OPENAI_MODEL")
         self.text_model = os.environ.get("OPENAI_TEXT_MODEL", legacy_model or "gpt-6-luna")
         self.vision_model = os.environ.get("OPENAI_VISION_MODEL", legacy_model or self.text_model)
+        self.image_detail = os.environ.get("OPENAI_IMAGE_DETAIL", "high")
+        # A tutor reply needs a quick look, not long deliberation; with the default effort the
+        # model spent the whole output budget thinking and took about 10 s.
+        self.reasoning_effort = os.environ.get("OPENAI_REASONING_EFFORT", "low")
         self.timeout_seconds = int(os.environ.get("MODEL_TIMEOUT_SECONDS", "60"))
 
     def respond(self, system_prompt, history, turn):
@@ -132,6 +145,8 @@ class OpenAIBackend(Backend):
             "input": self._input(history, turn),
             "max_output_tokens": self.max_output_tokens,
         }
+        if self.reasoning_effort:
+            payload["reasoning"] = {"effort": self.reasoning_effort}
         request = urllib.request.Request(
             self.endpoint,
             data=json.dumps(payload).encode("utf-8"),
@@ -151,6 +166,12 @@ class OpenAIBackend(Backend):
             raise RuntimeError("Could not reach the OpenAI API: {}".format(error.reason)) from error
         if result.get("status") == "incomplete":
             log.warning("model reply incomplete: %s", result.get("incomplete_details"))
+        usage = result.get("usage") or {}
+        # Where the time goes: image tokens count as input, thinking as reasoning output.
+        log.info("model tokens: input %s, output %s (reasoning %s), image detail %s",
+                 usage.get("input_tokens"), usage.get("output_tokens"),
+                 (usage.get("output_tokens_details") or {}).get("reasoning_tokens"),
+                 self.image_detail if turn["snapshot"].get("image_jpeg_base64") else "-")
         return self.parse_reply(self._output_text(result))
 
     def _model_for(self, turn):
@@ -180,7 +201,8 @@ class OpenAIBackend(Backend):
             content.append({
                 "type": "input_image",
                 "image_url": "data:image/jpeg;base64," + image,
-                "detail": "low",
+                # The tutor reads wires and display pins from it; "low" is too coarse for that.
+                "detail": self.image_detail,
             })
         items.append({"role": "user", "content": content})
         return items

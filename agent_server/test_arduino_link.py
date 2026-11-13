@@ -7,6 +7,13 @@ from arduino_link import ArduinoLink
 
 
 class ArduinoLinkTest(unittest.TestCase):
+    def test_port_is_held_only_while_asked_for(self):
+        link = ArduinoLink()
+        self.assertFalse(link.wanted(now=100.0))
+        link.feed(now=100.0)
+        self.assertTrue(link.wanted(now=110.0))
+        self.assertFalse(link.wanted(now=116.0))
+
     def test_nothing_before_the_first_report(self):
         self.assertIsNone(ArduinoLink().describe(now=100))
 

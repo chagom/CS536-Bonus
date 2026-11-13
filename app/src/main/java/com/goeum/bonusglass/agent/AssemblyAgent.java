@@ -44,6 +44,15 @@ public final class AssemblyAgent {
         void onProgress(Progress progress);
         /** @param answer true when this answers the learner's question */
         void onReply(String text, boolean answer);
+        /**
+         * What the model made of the photo.
+         * @param kind "notice", "show_me", "confirm", or null
+         * @param holes terminal holes it means, for the yellow box; may be empty
+         * @param alsoSeen wires and parts it sees that the camera pipeline missed; may be empty
+         * @param checked checklist items it saw or the learner confirmed ("plus5v", "gnd")
+         */
+        void onLook(String seen, String kind, List<String> holes, List<String> alsoSeen,
+                    List<String> checked);
         void onError(String message);
         void onBusyChanged(boolean busy);
     }
@@ -69,7 +78,8 @@ public final class AssemblyAgent {
     // Do not re-capture a high-resolution image for repeated "does this look right?" questions.
     private static final long MIN_VISUAL_QUESTION_GAP_MS = 10_000L;
 
-    private final String serverUrl;
+    private volatile String serverUrl;
+    private volatile String accessCode = "";
     private final CircuitDefinition circuit;
     private final Host host;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(
@@ -83,10 +93,22 @@ public final class AssemblyAgent {
     private String sessionId;
 
     public AssemblyAgent(String serverUrl, CircuitDefinition circuit, Host host) {
-        this.serverUrl = serverUrl.endsWith("/")
-                ? serverUrl.substring(0, serverUrl.length() - 1) : serverUrl;
+        setServer(serverUrl, "");
         this.circuit = circuit;
         this.host = host;
+    }
+
+    /** Where the laptop server is. The access code is typed on the phone and never built into the APK. */
+    public void setServer(String url, String code) {
+        serverUrl = url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
+        accessCode = code;
+    }
+
+    private HttpURLConnection open(String path) throws IOException {
+        URL target = new URL(serverUrl + path);
+        HttpURLConnection connection = (HttpURLConnection) target.openConnection();
+        connection.setRequestProperty("X-Access-Code", accessCode);
+        return connection;
     }
 
     /** A question or remark from the learner. Text questions reuse the latest circuit summary. */
@@ -94,8 +116,9 @@ public final class AssemblyAgent {
         long asked = questionsAsked.incrementAndGet();
         gate.noteQuestion(SystemClock.elapsedRealtime());
         worker.execute(() -> {
-            boolean needsImage = asksAboutWhatIsVisible(userText)
-                    && System.currentTimeMillis() - lastVisualQuestionMs >= MIN_VISUAL_QUESTION_GAP_MS;
+            // The tutor answers from what it sees, so questions carry a fresh photo, except when
+            // asked again within a few seconds.
+            boolean needsImage = System.currentTimeMillis() - lastVisualQuestionMs >= MIN_VISUAL_QUESTION_GAP_MS;
             BoardSnapshot snapshot;
             if (needsImage) {
                 lastVisualQuestionMs = System.currentTimeMillis();
@@ -203,13 +226,19 @@ public final class AssemblyAgent {
             host.showOnGlasses(glasses.optInt("level", 2), glasses.optString("message", ""));
         }
         String speak = reply.isNull("speak") ? "" : reply.optString("speak", "").trim();
-        if (!speak.isEmpty() && asked == questionsAsked.get()) host.onReply(speak, answer);
+        boolean current = asked == questionsAsked.get();
+        JSONObject look = reply.optJSONObject("look");
+        if (look != null && current) {
+            String kind = look.isNull("kind") ? null : look.optString("kind", null);
+            host.onLook(look.optString("seen", ""), kind, stringList(look.optJSONArray("holes")),
+                    stringList(look.optJSONArray("also_seen")), stringList(look.optJSONArray("checked")));
+        }
+        if (!speak.isEmpty() && current) host.onReply(speak, answer);
     }
 
     /** What the Arduino has reported lately; a plain read on the laptop, not a model call. */
     public JSONObject arduinoFeed() throws IOException, JSONException {
-        HttpURLConnection connection =
-                (HttpURLConnection) new URL(serverUrl + "/v1/arduino").openConnection();
+        HttpURLConnection connection = open("/v1/arduino");
         try {
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(CONNECT_TIMEOUT_MS);
@@ -222,7 +251,7 @@ public final class AssemblyAgent {
     }
 
     private JSONObject post(String path, JSONObject body) throws IOException, JSONException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(serverUrl + path).openConnection();
+        HttpURLConnection connection = open(path);
         try {
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);
@@ -309,6 +338,7 @@ public final class AssemblyAgent {
     }
 
     private static String friendlyServerError(ServerException error) {
+        if (error.status == 401) return "The assistant access code is wrong. Check it on the phone.";
         String detail = error.getMessage();
         if (detail != null && detail.contains("credit_balance_exhausted")) {
             return "The assistant API project has no remaining credits. Add credits, then try again.";
@@ -318,22 +348,6 @@ public final class AssemblyAgent {
             return "The assistant API spend limit was reached. Increase the project limit to continue.";
         }
         return "The assistant had a server problem (error " + error.status + ").";
-    }
-
-    /**
-     * Images are reserved for direct visual checks. All other questions (for example, why a
-     * resistor is needed) stay text-only and use the last observed circuit summary.
-     */
-    private static boolean asksAboutWhatIsVisible(String text) {
-        if (text == null) return false;
-        String question = text.toLowerCase(java.util.Locale.ROOT);
-        String[] visualTerms = {"this", "that", "look", "see", "show", "image", "photo",
-                "board", "wire", "connection", "missing", "check", "맞아", "맞나요", "이거",
-                "저거", "여기", "보여", "사진", "보드", "전선", "연결", "뭐가 없어", "확인"};
-        for (String term : visualTerms) {
-            if (question.contains(term)) return true;
-        }
-        return false;
     }
 
     /** Ignores transient confidence values so a steady board does not re-trigger the LLM. */

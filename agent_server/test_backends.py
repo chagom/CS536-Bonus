@@ -26,6 +26,11 @@ class SpeechLimitTest(unittest.TestCase):
 
 
 class CallBudgetTest(unittest.TestCase):
+    def test_last_calls_are_kept_for_questions(self):
+        budget = server.CallBudget(10)
+        self.assertEqual(8, sum(budget.take("event") for _ in range(20)))
+        self.assertEqual(2, sum(budget.take("user") for _ in range(20)))
+
     def test_stops_at_the_limit(self):
         budget = server.CallBudget(2)
         self.assertEqual([True, True, False, False], [budget.take() for _ in range(4)])
@@ -48,6 +53,51 @@ class FakeResponse:
 
     def __exit__(self, *args):
         return False
+
+
+class LookTest(unittest.TestCase):
+    def test_keeps_a_well_formed_look(self):
+        reply = server.normalize_reply({"speak": "Is this wire in E14 or E15?", "look": {
+            "seen": "a red wire near E14", "kind": "confirm", "holes": ["e14", "E15"]}}, {"nets": []})
+        self.assertEqual({"seen": "a red wire near E14", "kind": "confirm", "holes": ["E14", "E15"],
+                          "also_seen": [], "checked": []}, reply["look"])
+
+    def test_drops_unknown_kinds_and_off_board_holes(self):
+        look = server.normalize_look({"seen": "hand over the board", "kind": "panic",
+                                      "holes": ["RA1:4", "pin2", 7, "J30"]})
+        self.assertEqual({"seen": "hand over the board", "kind": None, "holes": ["J30"], "also_seen": [], "checked": []}, look)
+
+    def test_keeps_a_few_short_extra_sightings(self):
+        look = server.normalize_look({"seen": "", "kind": None,
+                                      "also_seen": ["white wire, Arduino 5V to + rail" + "x" * 40, "", 3, "a", "b", "c"]})
+        self.assertEqual(["white wire, Arduino 5V to + rail" + "x" * 8, "3", "a", "b"], look["also_seen"])
+
+    def test_only_known_checklist_items_are_ticked(self):
+        look = server.normalize_look({"seen": "red wire into + rail", "kind": None,
+                                      "checked": ["gnd", "everything", "plus5v"]})
+        self.assertEqual(["plus5v", "gnd"], look["checked"])
+
+    def test_empty_look_is_none(self):
+        self.assertIsNone(server.normalize_look({"seen": "", "kind": None}))
+        self.assertIsNone(server.normalize_look("I see a board"))
+
+    def test_prompt_asks_for_the_three_moves(self):
+        system = prompt.build_system_prompt({"name": "x", "description": "y", "components": [], "nets": []})
+        for move in ("notice", "show_me", "confirm"):
+            self.assertIn(move, system)
+
+
+class AccessCodeTest(unittest.TestCase):
+    def test_this_laptop_needs_no_code(self):
+        self.assertTrue(server.access_allowed("127.0.0.1", None, "abc"))
+
+    def test_network_needs_the_right_code(self):
+        self.assertTrue(server.access_allowed("192.168.4.9", "abc", "abc"))
+        self.assertFalse(server.access_allowed("192.168.4.9", "abd", "abc"))
+        self.assertFalse(server.access_allowed("192.168.4.9", None, "abc"))
+
+    def test_network_is_refused_when_no_code_is_set(self):
+        self.assertFalse(server.access_allowed("192.168.4.9", "", ""))
 
 
 class OpenAIBackendTest(unittest.TestCase):

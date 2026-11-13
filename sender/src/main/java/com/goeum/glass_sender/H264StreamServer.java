@@ -17,6 +17,7 @@ import java.util.Deque;
 public final class H264StreamServer implements Closeable {
     private static final String TAG = "H264StreamServer";
     private static final int MAX_QUEUE_SIZE = 1;
+    private static final int HEADER_TIMEOUT_MS = 5000;
 
     public static final int PORT = 8081;
 
@@ -24,7 +25,8 @@ public final class H264StreamServer implements Closeable {
     private final Deque<Packet> packets = new ArrayDeque<>();
 
     private volatile boolean running = true;
-    private boolean clientConnected;
+    /** The viewer being streamed to. A newer viewer replaces it: over Wi-Fi a lost one can look alive for minutes. */
+    private Socket currentClient;
     private boolean waitingForKeyFrame = true;
 
     private byte[] codecConfig;
@@ -66,17 +68,7 @@ public final class H264StreamServer implements Closeable {
                     Socket socket = listener.accept();
                     socket.setTcpNoDelay(true);
                     socket.setKeepAlive(true);
-
-                    synchronized (this) {
-                        if (clientConnected) {
-                            socket.close();
-                            continue;
-                        }
-
-                        clientConnected = true;
-                        packets.clear();
-                        waitingForKeyFrame = true;
-                    }
+                    socket.setSoTimeout(HEADER_TIMEOUT_MS);
 
                     new Thread(() -> serve(socket), "h264-client").start();
                 } catch (IOException error) {
@@ -99,7 +91,7 @@ public final class H264StreamServer implements Closeable {
             return;
         }
 
-        if (!clientConnected) return;
+        if (currentClient == null) return;
 
         boolean keyFrame = (flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
 
@@ -143,6 +135,8 @@ public final class H264StreamServer implements Closeable {
                 return;
             }
 
+            takeOver(client);
+
             DataOutputStream output = new DataOutputStream(client.getOutputStream());
             output.writeBytes(
                     "HTTP/1.1 200 OK\r\n"
@@ -175,8 +169,8 @@ public final class H264StreamServer implements Closeable {
                 Packet packet;
 
                 synchronized (this) {
-                    while (running && packets.isEmpty()) wait(1000);
-                    if (!running) break;
+                    while (running && currentClient == client && packets.isEmpty()) wait(1000);
+                    if (!running || currentClient != client) break;
                     packet = packets.removeFirst();
                 }
 
@@ -188,11 +182,30 @@ public final class H264StreamServer implements Closeable {
             }
         } finally {
             synchronized (this) {
-                clientConnected = false;
-                waitingForKeyFrame = true;
-                packets.clear();
+                if (currentClient == socket) {
+                    currentClient = null;
+                    waitingForKeyFrame = true;
+                    packets.clear();
+                }
                 notifyAll();
             }
+        }
+    }
+
+    private void takeOver(Socket client) {
+        Socket previous;
+        synchronized (this) {
+            previous = currentClient;
+            currentClient = client;
+            packets.clear();
+            waitingForKeyFrame = true;
+            notifyAll();
+        }
+        if (previous == null) return;
+        Log.i(TAG, "A new viewer replaced the previous one");
+        try {
+            previous.close();   // also frees its thread if it is stuck writing to a lost link
+        } catch (IOException ignored) {
         }
     }
 

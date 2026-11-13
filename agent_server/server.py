@@ -24,9 +24,11 @@ Protocol (JSON over HTTP):
 """
 
 import base64
+import hmac
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -37,6 +39,7 @@ from backends import create_backend
 from prompt import build_system_prompt, limit_speech
 
 PORT = int(os.environ.get("AGENT_SERVER_PORT", "8095"))
+ACCESS_CODE = os.environ.get("AGENT_ACCESS_CODE", "")
 MAX_BODY_BYTES = 8 * 1024 * 1024
 # Paid model calls allowed per server start, so a stuck loop or a long rehearsal cannot run up
 # the bill. AGENT_MAX_MODEL_CALLS=0 removes the limit; restarting the server starts a new count.
@@ -75,9 +78,11 @@ class CallBudget:
         self.used = 0
         self.lock = threading.Lock()
 
-    def take(self):
+    def take(self, kind="user"):
+        """The last fifth of the calls is kept for questions, so a chatty session can't use them."""
         with self.lock:
-            if self.limit > 0 and self.used >= self.limit:
+            spendable = self.limit if kind == "user" else self.limit - self.limit // 5
+            if self.limit > 0 and self.used >= spendable:
                 return False
             self.used += 1
             return True
@@ -86,6 +91,7 @@ class CallBudget:
 budget = CallBudget(MAX_MODEL_CALLS if backend.name != "dummy" else 0)
 BUDGET_REPLY = {"speak": None, "progress": None,
                 "glasses": {"message": "Assistant call limit reached", "level": 0}}
+QUIET_REPLY = {"speak": None, "progress": None, "glasses": None}
 
 
 def validate_turn(body):
@@ -134,11 +140,54 @@ def normalize_reply(reply, circuit):
         }
     else:
         glasses = None
-    return {"speak": speak, "progress": progress, "glasses": glasses}
+    return {"speak": speak, "progress": progress, "glasses": glasses, "look": normalize_look(reply.get("look"))}
+
+
+LOOK_KINDS = ("notice", "show_me", "confirm")
+# Checklist items the camera often cannot tick; the tutor ticks them after seeing or asking.
+CHECKLIST_ITEMS = ("plus5v", "gnd")
+
+
+def normalize_look(look):
+    if not isinstance(look, dict):
+        return None
+    seen = str(look.get("seen") or "").strip()[:120]
+    kind = look.get("kind") if look.get("kind") in LOOK_KINDS else None
+    holes = look.get("holes") if isinstance(look.get("holes"), list) else []
+    holes = [h.strip().upper() for h in holes
+             if isinstance(h, str) and re.fullmatch(r"[A-Ja-j][0-9]{1,2}", h.strip())][:8]
+    also = look.get("also_seen") if isinstance(look.get("also_seen"), list) else []
+    also = [str(item).strip()[:40] for item in also if str(item).strip()][:4]
+    checked = look.get("checked") if isinstance(look.get("checked"), list) else []
+    checked = [item for item in CHECKLIST_ITEMS if item in checked]
+    if not seen and kind is None and not also and not checked:
+        return None
+    return {"seen": seen, "kind": kind, "holes": holes, "also_seen": also, "checked": checked}
+
+
+def is_loopback(address):
+    return address.startswith("127.") or address == "::1"
+
+
+def access_allowed(client_address, supplied_code, required_code):
+    """This laptop (and a phone on adb reverse) needs no code; anything arriving over the network does."""
+    if is_loopback(client_address):
+        return True
+    return bool(required_code) and hmac.compare_digest(
+        (supplied_code or "").encode("utf-8"), required_code.encode("utf-8"))
 
 
 class Handler(BaseHTTPRequestHandler):
+    def refused(self):
+        if access_allowed(self.client_address[0], self.headers.get("X-Access-Code"), ACCESS_CODE):
+            return False
+        log.warning("refused a request from %s: wrong access code", self.client_address[0])
+        self.send_json(401, {"error": "wrong access code"})
+        return True
+
     def do_GET(self):
+        if self.refused():
+            return
         if self.path == "/health":
             self.send_json(200, {"ok": True, "backend": backend.name, "model_calls_used": budget.used,
                                  "model_calls_limit": budget.limit})
@@ -149,6 +198,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.refused():
+            return
         try:
             body = self.read_json()
             if self.path == "/v1/session":
@@ -170,9 +221,9 @@ class Handler(BaseHTTPRequestHandler):
                 save_snapshot_image(body["session_id"], body)
                 if arduino is not None:
                     body["snapshot"]["arduino"] = arduino.describe()
-                if not budget.take():
+                if not budget.take(body["kind"]):
                     log.warning("model call limit reached (%d); no call made", budget.limit)
-                    self.send_json(200, BUDGET_REPLY)
+                    self.send_json(200, BUDGET_REPLY if budget.used >= budget.limit else QUIET_REPLY)
                     return
                 with session.lock:
                     started = time.time()
@@ -211,8 +262,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    # Bind to localhost only: the phone reaches it through adb reverse, not the network.
+    # Localhost unless asked otherwise; on the network every request must carry the access code.
     host = os.environ.get("AGENT_SERVER_HOST", "127.0.0.1")
+    if not is_loopback(host) and not ACCESS_CODE:
+        raise SystemExit("AGENT_ACCESS_CODE is required when the server is on the network")
     server = ThreadingHTTPServer((host, PORT), Handler)
     log.info("agent server on http://%s:%d using backend '%s'", host, PORT, backend.name)
     server.serve_forever()

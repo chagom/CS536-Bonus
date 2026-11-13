@@ -20,6 +20,17 @@ public class DetectedPartsListTest {
         assertEquals("", DetectedPartsList.text(Collections.emptyList(), Collections.emptyList()));
     }
 
+    @Test public void oneWireReadOnBothRailsCountsOnce() {
+        assertEquals(Arrays.asList("Red B16-RA1:20", "Black A4-RA1:5"),
+                DetectedPartsList.withoutRailTwins(
+                        Arrays.asList("Red B16-RA1:20", "Red B16-RA2:20", "Black A4-RA1:5")));
+    }
+
+    @Test public void otherColumnsStaySeparate() {
+        assertEquals(2, DetectedPartsList.withoutRailTwins(
+                Arrays.asList("Red B16-RA1:20", "Red B16-RA2:21")).size());
+    }
+
     @Test public void glassesShowACount() {
         assertEquals("LED\nWires: 3", DetectedPartsList.glassesText(Arrays.asList("LED"), 3));
         assertEquals("LED", DetectedPartsList.glassesText(Arrays.asList("LED"), 0));

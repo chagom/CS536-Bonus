@@ -812,8 +812,25 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         }
     }
 
+    /** The address to type into the phone app; the glasses' Wi-Fi address can change per network. */
+    private static String wifiStreamUrl() {
+        try {
+            for (java.net.NetworkInterface network : java.util.Collections.list(
+                    java.net.NetworkInterface.getNetworkInterfaces())) {
+                if (!network.isUp() || !network.getName().startsWith("wlan")) continue;
+                for (java.net.InetAddress address : java.util.Collections.list(network.getInetAddresses())) {
+                    if (address instanceof java.net.Inet4Address) {
+                        return "http://" + address.getHostAddress() + ":" + H264StreamServer.PORT + "/h264";
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "No Wi-Fi address";
+    }
+
     private void report(String message) {
-        status.setText(getGlassName() + "\n" + message);
+        status.setText(getGlassName() + " | " + wifiStreamUrl() + "\n" + message);
         Log.i("GlassSender", getGlassName() + "|" + message);
     }
 

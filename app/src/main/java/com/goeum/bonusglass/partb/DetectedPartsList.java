@@ -1,7 +1,9 @@
 package com.goeum.bonusglass.partb;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** The short list of what has been detected, for a corner of the phone and glasses screens. */
 public final class DetectedPartsList {
@@ -24,6 +26,19 @@ public final class DetectedPartsList {
             lines.add("+" + (wires.size() - shown) + " more wires");
         }
         return String.join("\n", lines);
+    }
+
+    /**
+     * The two rails on a side are one pitch apart, so one raised wire can be read on both.
+     * Entries that differ only in which of those rails they end in count as one wire.
+     */
+    public static List<String> withoutRailTwins(List<String> wires) {
+        Set<String> seen = new HashSet<>();
+        List<String> kept = new ArrayList<>();
+        for (String wire : wires) {
+            if (seen.add(wire.replaceAll("R([AJ])[12]:", "R$1:"))) kept.add(wire);
+        }
+        return kept;
     }
 
     /**

@@ -6,6 +6,7 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -18,6 +19,7 @@ public class StreamingKeepAliveService extends Service {
     private static final String CHANNEL_ID = "streaming_keep_alive";
     private static final int NOTIFICATION_ID = 1001;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
 
     @Override
     public void onCreate() {
@@ -35,6 +37,14 @@ public class StreamingKeepAliveService extends Service {
             wakeLock.setReferenceCounted(false);
             wakeLock.acquire();
         }
+
+        // Wi-Fi power saving delays frames in bursts; the stream is live video.
+        WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (wifi != null) {
+            wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, getPackageName() + ":streaming");
+            wifiLock.setReferenceCounted(false);
+            wifiLock.acquire();
+        }
     }
 
     @Override
@@ -47,6 +57,9 @@ public class StreamingKeepAliveService extends Service {
         Log.i("StreamingKeepAlive", "Stopping foreground streaming service");
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
+        }
+        if (wifiLock != null && wifiLock.isHeld()) {
+            wifiLock.release();
         }
         super.onDestroy();
     }

@@ -35,6 +35,22 @@ public final class HintLines {
         }
     }
 
+    /**
+     * The level-1 question when the power wires were ticked only by looking together with the
+     * assistant, not seen by the camera: they are the first thing to doubt when the display
+     * stays dark, and the app asks without calling the model again.
+     *
+     * @return the sentence, or null when the usual {@link #spoken} line applies
+     */
+    public static String powerRecheck(String problem, int level, boolean powerTickedByAi) {
+        if (!powerTickedByAi || level != 1 || problem == null || !problem.startsWith("display")) {
+            return null;
+        }
+        return "The screen is still dark. We only checked the power wires by eye. Could you check the power side again?";
+    }
+
+    public static final String POWER_RECHECK_NOTE = "Check the power wires again?";
+
     /** A short note for the glasses, to go with {@link #spoken}. */
     public static String glassesNote(int level, boolean hasBox) {
         if (level == 1) return "Take another look at the circuit";

@@ -20,6 +20,11 @@ fi
 
 export OPENAI_API_KEY="$api_key"
 unset api_key
+# Optional voice services; the app falls back to the phone's own voice without them.
+voice_key() { /usr/bin/security find-generic-password -a "$ACCOUNT" -s "$1" -w 2>/dev/null || true; }
+export AZURE_SPEECH_KEY="$(voice_key BonusGlass.AgentServer.AzureSpeechKey)"
+export AZURE_SPEECH_REGION="$(voice_key BonusGlass.AgentServer.AzureSpeechRegion)"
+export ELEVENLABS_API_KEY="$(voice_key BonusGlass.AgentServer.ElevenLabs)"
 export MODEL_BACKEND="${MODEL_BACKEND:-openai}"
 # These are safe defaults, not secrets. Override them in this terminal if needed.
 export OPENAI_TEXT_MODEL="${OPENAI_TEXT_MODEL:-gpt-6-luna}"

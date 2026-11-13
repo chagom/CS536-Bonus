@@ -31,16 +31,19 @@ import os
 import re
 import threading
 import time
+import urllib.error
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from arduino_link import ArduinoLink
 from backends import create_backend
 from prompt import build_system_prompt, limit_speech
+from speech import Speech
 
 PORT = int(os.environ.get("AGENT_SERVER_PORT", "8095"))
 ACCESS_CODE = os.environ.get("AGENT_ACCESS_CODE", "")
 MAX_BODY_BYTES = 8 * 1024 * 1024
+MAX_AUDIO_BYTES = 1024 * 1024   # about 30 s of 16 kHz mono; answers are a few seconds
 # Paid model calls allowed per server start, so a stuck loop or a long rehearsal cannot run up
 # the bill. AGENT_MAX_MODEL_CALLS=0 removes the limit; restarting the server starts a new count.
 MAX_MODEL_CALLS = int(os.environ.get("AGENT_MAX_MODEL_CALLS", "30"))
@@ -177,6 +180,9 @@ def access_allowed(client_address, supplied_code, required_code):
         (supplied_code or "").encode("utf-8"), required_code.encode("utf-8"))
 
 
+speech = Speech()
+
+
 class Handler(BaseHTTPRequestHandler):
     def refused(self):
         if access_allowed(self.client_address[0], self.headers.get("X-Access-Code"), ACCESS_CODE):
@@ -190,7 +196,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/health":
             self.send_json(200, {"ok": True, "backend": backend.name, "model_calls_used": budget.used,
-                                 "model_calls_limit": budget.limit})
+                                 "model_calls_limit": budget.limit, "voice": speech.available, "listen": speech.can_listen})
         elif self.path == "/v1/arduino":
             self.send_json(200, arduino.feed() if arduino is not None
                            else {"available": False, "presses": []})
@@ -201,7 +207,39 @@ class Handler(BaseHTTPRequestHandler):
         if self.refused():
             return
         try:
+            if self.path == "/v1/transcribe":
+                # Raw WAV from the glasses' mic, not JSON.
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 44 or length > MAX_AUDIO_BYTES:
+                    raise ValueError("missing or oversized audio")
+                wav = self.rfile.read(length)
+                if not speech.can_listen:
+                    self.send_json(503, {"error": "no speech-to-text service available"})
+                    return
+                try:
+                    text, confidence = speech.transcribe(wav)
+                except (urllib.error.URLError, OSError, ValueError) as error:
+                    log.warning("speech-to-text failed: %s", error)
+                    self.send_json(502, {"error": "speech-to-text failed"})
+                    return
+                self.send_json(200, {"text": text, "confidence": confidence})
+                return
             body = self.read_json()
+            if self.path == "/v1/speech":
+                text = str(body.get("text", "")).strip()
+                if not text:
+                    raise ValueError("text is required")
+                audio, provider = speech.synthesize(text) if speech.available else (None, None)
+                if audio is None:
+                    self.send_json(503, {"error": "no voice service available"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Content-Length", str(len(audio)))
+                self.send_header("X-Voice-Provider", provider)
+                self.end_headers()
+                self.wfile.write(audio)
+                return
             if self.path == "/v1/session":
                 circuit = body.get("circuit")
                 if not isinstance(circuit, dict):

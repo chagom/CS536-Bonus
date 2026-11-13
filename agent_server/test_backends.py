@@ -11,6 +11,7 @@ os.environ.setdefault("ARDUINO_LINK", "off")
 import backends
 import prompt
 import server
+import speech
 
 
 class SpeechLimitTest(unittest.TestCase):
@@ -85,6 +86,32 @@ class LookTest(unittest.TestCase):
         system = prompt.build_system_prompt({"name": "x", "description": "y", "components": [], "nets": []})
         for move in ("notice", "show_me", "confirm"):
             self.assertIn(move, system)
+
+
+class SpeechTest(unittest.TestCase):
+    def test_recognition_result(self):
+        ok = {"RecognitionStatus": "Success", "DisplayText": "Yes.",
+              "NBest": [{"Confidence": 0.91, "Display": "Yes."}]}
+        self.assertEqual(speech.parse_azure_recognition(ok), ("Yes.", 0.91))
+        self.assertEqual(speech.parse_azure_recognition({"RecognitionStatus": "InitialSilenceTimeout"}), ("", 0.0))
+        self.assertEqual(speech.parse_azure_recognition({"RecognitionStatus": "Success", "NBest": [{"Display": ""}]}), ("", 0.0))
+
+    def test_question_end_rises(self):
+        ssml = speech.azure_ssml("I can't see it. Is it in E14 or E15?", voice="v")
+        self.assertIn("I can't see it.", ssml)
+        self.assertIn('E14 <prosody pitch="+18%">or E15?</prosody>', ssml)
+
+    def test_statements_are_left_alone(self):
+        ssml = speech.azure_ssml("The display is lit <now>.", voice="v")
+        self.assertNotIn("prosody", ssml)
+        self.assertIn("&lt;now&gt;", ssml)
+
+    def test_short_question_lifts_its_last_word(self):
+        self.assertIn('Want a <prosody pitch="+18%">hint?</prosody>', speech.azure_ssml("Want a hint?", voice="v"))
+
+    def test_no_keys_means_no_voice(self):
+        with patch.dict(os.environ, {"AZURE_SPEECH_KEY": "", "AZURE_SPEECH_REGION": "", "ELEVENLABS_API_KEY": ""}):
+            self.assertFalse(speech.Speech().available)
 
 
 class AccessCodeTest(unittest.TestCase):

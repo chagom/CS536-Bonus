@@ -15,6 +15,13 @@ public final class AgentAvatarView extends View {
     private int level;
     private String message = "Ready";
     private long stateStartedMs;
+    private String micNote;   // "Listening…" while the mic is open, then briefly what happened
+
+    /** Shown under the message, which stays: the wearer still sees what they are answering. */
+    public void setMicNote(String note) {
+        micNote = note;
+        invalidate();
+    }
 
     public AgentAvatarView(Context context) { super(context); }
     public AgentAvatarView(Context context, AttributeSet attrs) { super(context, attrs); }
@@ -103,6 +110,17 @@ public final class AgentAvatarView extends View {
         paint.setTextSize(Math.max(15f, Math.min(22f, h * .039f)));
         drawFittedText(canvas, message, bubble.left + 14f, bubble.centerY() + 17f,
                 bubble.width() - 28f);
+        String note = micNote;
+        if (note != null) {
+            float y = bubble.bottom + Math.max(20f, h * .045f);
+            boolean open = note.startsWith("Listening");
+            paint.setColor(open ? Color.rgb(248, 113, 113) : Color.rgb(148, 163, 184));
+            float dot = Math.max(5f, h * .011f);
+            if (open) canvas.drawCircle(bubble.left + 14f + dot, y - dot, dot * (1f + Math.abs(pulse) * .3f), paint);
+            paint.setTextSize(Math.max(13f, Math.min(19f, h * .033f)));
+            canvas.drawText(note, bubble.left + 14f + (open ? dot * 3f : 0f), y, paint);
+            if (open) postInvalidateDelayed(90L);
+        }
         paint.setFakeBoldText(false);
         if (level == 1 || level == 2) postInvalidateDelayed(90L);
     }

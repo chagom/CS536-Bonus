@@ -22,6 +22,15 @@ public final class AgentGuidanceServer implements Closeable {
     /** Display commands from the phone: /display, /calib and /overlay with query parameters. */
     public interface DisplayControl { String handle(String path, java.util.Map<String, String> query); }
     private volatile DisplayControl displayControl;
+    /** The glasses' mic, for spoken answers; see {@link GlassesMic}. */
+    public interface AudioControl {
+        /** Records an answer now (the assistant just asked something). @return WAV, or null */
+        byte[] listenNow();
+        /** Waits for the wearer to tap and speak. @return WAV, or null when the wait ran out */
+        byte[] awaitTapAnswer(long timeoutMs);
+    }
+    private volatile AudioControl audioControl;
+    private static final long TAP_WAIT_MS = 25_000L;
     public static final int PORT = 8082;
     private static final String TAG = "AgentGuidanceServer";
     private final Listener listener;
@@ -38,6 +47,10 @@ public final class AgentGuidanceServer implements Closeable {
 
     public void setDisplayControl(DisplayControl control) {
         displayControl = control;
+    }
+
+    public void setAudioControl(AudioControl control) {
+        audioControl = control;
     }
 
     public void setCameraControl(CameraControl control) {
@@ -93,6 +106,19 @@ public final class AgentGuidanceServer implements Closeable {
                                 : control.handle(path, parseQuery(target)));
                 return;
             }
+            if (request != null && (request.startsWith("GET /listen ")
+                    || request.startsWith("GET /tap-answer "))) {
+                AudioControl audio = audioControl;
+                if (audio == null) {
+                    respond(client, 503, "Mic unavailable");
+                    return;
+                }
+                byte[] wav = request.startsWith("GET /listen ")
+                        ? audio.listenNow() : audio.awaitTapAnswer(TAP_WAIT_MS);
+                if (wav == null) respond(client, 204, "text/plain", new byte[0]);
+                else respond(client, 200, "audio/wav", wav);
+                return;
+            }
             if (request != null && request.startsWith("GET /snapshot ")) {
                 SnapshotProvider provider = snapshotProvider;
                 byte[] jpeg = provider == null ? null : provider.takeSnapshot(SNAPSHOT_TIMEOUT_MS);
@@ -143,7 +169,7 @@ public final class AgentGuidanceServer implements Closeable {
 
     private static void respond(Socket socket, int status, String contentType, byte[] body)
             throws Exception {
-        String reason = status == 200 ? " OK" : status == 503 ? " Service Unavailable" : " Not Found";
+        String reason = status == 200 ? " OK" : status == 204 ? " No Content" : status == 503 ? " Service Unavailable" : " Not Found";
         DataOutputStream output = new DataOutputStream(socket.getOutputStream());
         output.writeBytes("HTTP/1.1 " + status + reason + "\r\n"
                 + "Content-Type: " + contentType + "\r\nContent-Length: " + body.length

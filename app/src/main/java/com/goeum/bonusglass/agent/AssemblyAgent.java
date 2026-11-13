@@ -236,6 +236,47 @@ public final class AssemblyAgent {
         if (!speak.isEmpty() && current) host.onReply(speak, answer);
     }
 
+    /** What the laptop heard in a recorded answer. */
+    public static final class Heard {
+        public final String text;
+        public final double confidence;
+        Heard(String text, double confidence) {
+            this.text = text;
+            this.confidence = confidence;
+        }
+    }
+
+    /**
+     * Speech-to-text on the laptop (Azure, same key as the voice); not a model call.
+     * Blocks. @return what was heard, or null when the server could not transcribe it
+     */
+    public Heard transcribe(byte[] wav) {
+        HttpURLConnection connection = null;
+        try {
+            connection = open("/v1/transcribe");
+            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(10_000);
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "audio/wav");
+            connection.setFixedLengthStreamingMode(wav.length);
+            try (OutputStream out = connection.getOutputStream()) {
+                out.write(wav);
+            }
+            if (connection.getResponseCode() != 200) {
+                Log.w(TAG, "transcribe failed: HTTP " + connection.getResponseCode());
+                return null;
+            }
+            JSONObject heard = new JSONObject(readAll(connection.getInputStream()));
+            return new Heard(heard.optString("text", ""), heard.optDouble("confidence", -1));
+        } catch (IOException | JSONException error) {
+            Log.w(TAG, "transcribe failed", error);
+            return null;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
     /** What the Arduino has reported lately; a plain read on the laptop, not a model call. */
     public JSONObject arduinoFeed() throws IOException, JSONException {
         HttpURLConnection connection = open("/v1/arduino");

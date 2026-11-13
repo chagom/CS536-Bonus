@@ -149,7 +149,10 @@ public class MainActivity extends AppCompatActivity {
     private volatile String aiSeen;
     private volatile String aiLookKind;
     // The Connections panel in words, for the assistant: what is proven, what is still open.
-    private volatile String connectionProgress;   // kind of the look that came with the pending reply
+    private volatile String connectionProgress;
+    // Connections the assistant judged from the photo; shown apart from the Arduino's proof.
+    private volatile java.util.Set<String> aiSeenNets = java.util.Collections.emptySet();
+    private volatile java.util.Set<String> aiWrongNets = java.util.Collections.emptySet();   // kind of the look that came with the pending reply
     // Wires and parts the assistant saw in the photo that the camera pipeline missed.
     private volatile List<String> aiAlsoSeen = new ArrayList<>();
     // Checklist items the assistant ticked after seeing them or asking the learner.
@@ -159,6 +162,18 @@ public class MainActivity extends AppCompatActivity {
     private volatile long lastHandsActiveMs = -1;
     private volatile int reportedHintLevel;
     private boolean voiceListening;
+    // A spoken question the learner may answer: the mic opens by itself once it has been heard.
+    private volatile String awaitingAnswerKey;
+    private boolean listeningForAnswer;      // the open mic is for an answer, not a tapped question
+    private CharSequence lineBeforeListening;
+    private boolean speechBegan;             // the phone mic heard the start of an answer
+    // The glasses' own mic: tap the temple to talk, and (in "auto") answers after a question.
+    private volatile com.goeum.bonusglass.agent.GlassesVoice glassesVoice;
+    private Button answerModeButton;
+    private static final String ANSWER_PREFS = "answers";
+    private static final String ANSWER_AUTO = "auto";
+    /** An answer must start this soon after the question, or it is someone else talking. */
+    private static final long ANSWER_ONSET_MS = 3000L;
     /** Hands counted as on the board for this long after the last busy sample. */
     private static final long HANDS_RECENT_MS = 3000L;
     private static final int BUSY_SAMPLES_FOR_WORK = 3;
@@ -173,6 +188,8 @@ public class MainActivity extends AppCompatActivity {
     private int busySamples;
     /** The screen state the assistant last heard about, to report changes once. */
     private com.goeum.bonusglass.partb.vision.OledScreenDetector.State reportedOled;
+    // The camera saw the display lit (and not dark since): its power, SDA and SCL wires work.
+    private volatile boolean screenLitSeen;
     private volatile com.goeum.bonusglass.partb.vision.OledScreenDetector.State latestOled =
             com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN;
     private volatile PartBodyDetector.Result latestParts;
@@ -275,7 +292,26 @@ public class MainActivity extends AppCompatActivity {
         visionAvailable = OpenCVLoader.initLocal();
         visionAnalysisEnabled = !getIntent().getBooleanExtra("disable_vision", false);
         Log.i("BoardTracker", "OpenCV initialized=" + visionAvailable);
+        // For trying voices: --es assembly.voice <name> --es assembly.say "<line>"
+        String voiceExtra = getIntent().getStringExtra("assembly.voice");
+        if (voiceExtra != null) VoiceNarrator.setPreferredVoice(this, voiceExtra);
         narrator = new VoiceNarrator(this);
+        narrator.setLineListener(key -> runOnUiThread(() -> {
+            if (key.equals(awaitingAnswerKey)) {
+                awaitingAnswerKey = null;
+                listenForAnswer();
+            }
+        }));
+        String sayExtra = getIntent().getStringExtra("assembly.say");
+        if (sayExtra != null) {
+            // After the opening line, which would otherwise take its place.
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    () -> {
+                        String key = "voice-try-" + System.nanoTime();
+                        noteQuestion(key, sayExtra);
+                        narrator.speak(key, sayExtra, true);
+                    }, 7000);
+        }
         setContentView(R.layout.activity_main);
 
         endpoint = findViewById(R.id.endpoint);
@@ -292,6 +328,13 @@ public class MainActivity extends AppCompatActivity {
         assistantMicButton = findViewById(R.id.assistantMicButton);
         detectedPartsList = findViewById(R.id.detectedPartsList);
         demoModeButton = findViewById(R.id.demoModeButton);
+        answerModeButton = findViewById(R.id.answerModeButton);
+        updateAnswerModeLabel();
+        answerModeButton.setOnClickListener(view -> {
+            getSharedPreferences(ANSWER_PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(ANSWER_AUTO, !answersAuto()).apply();
+            updateAnswerModeLabel();
+        });
         applyDemoTiming();
         demoModeButton.setOnClickListener(view -> {
             getSharedPreferences(DEMO_PREFS, MODE_PRIVATE).edit()
@@ -421,6 +464,8 @@ public class MainActivity extends AppCompatActivity {
             // go too. Nothing else clears them, so a checked item stays checked.
             announcedParts.clear();
             aiChecked.clear();
+            aiSeenNets = java.util.Collections.emptySet();
+            aiWrongNets = java.util.Collections.emptySet();
             boardTrackingOverlay.setWireDetection(null);
             boardTrackingOverlay.setResistorDetection(null);
             showUnobservedCircuit(activeCircuit);
@@ -460,6 +505,10 @@ public class MainActivity extends AppCompatActivity {
         GlassesDisplayClient oldDisplay = glassesDisplay;
         if (oldDisplay != null) oldDisplay.shutdown();
         glassesDisplay = new GlassesDisplayClient(url.getHost(), SNAPSHOT_PORT);
+        com.goeum.bonusglass.agent.GlassesVoice voice =
+                new com.goeum.bonusglass.agent.GlassesVoice(url.getHost(), SNAPSHOT_PORT);
+        glassesVoice = voice;
+        startTapToTalkLoop(voice, connectionId);   // disconnect() above already moved to this id
         sentGlassesPartsList = null;   // a new connection has shown nothing yet
         if (eyeCalibrations[0] != null) glassesDisplay.setSeeThrough(true);
         try {
@@ -769,6 +818,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void disconnect() {
         connectionId++;
+        glassesVoice = null;
         latestStreamFps = 0;
         streamMetrics.reset();
         guidanceTransport = null;
@@ -1007,8 +1057,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showUnobservedCircuit(CircuitDefinition circuit) {
-        coverageSummary.setText("Coverage · 0% verified · 0 correct · 0 incorrect · "
-                + circuit.requiredConnectionCount + " unknown");
+        coverageSummary.setText("arduino-dino-game".equals(circuit.id)
+                ? "Progress · 0 / " + circuit.referenceNets.size() + "\nConfirmed by Arduino 0 · by the screen 0 · Seen by AI 0"
+                : "Progress · 0 / " + circuit.referenceNets.size());
         StringBuilder graph = new StringBuilder("Current circuit graph\n");
         for (com.goeum.bonusglass.partb.circuit.ReferenceNet net : circuit.referenceNets) {
             graph.append("○ ").append(net.label).append(" · UNKNOWN\n");
@@ -1066,7 +1117,7 @@ public class MainActivity extends AppCompatActivity {
         }
         com.goeum.bonusglass.partb.evaluation.CircuitEvaluation e = outcome.evaluation;
         latestEvaluation = e;
-        coverageSummary.setText(String.format(Locale.US,
+        if (!"arduino-dino-game".equals(activeCircuit.id)) coverageSummary.setText(String.format(Locale.US,
                 "Coverage · %.0f%% · %d done · %d missing · %d unknown · %d incorrect",
                 e.coverage * 100, e.satisfied.size(), e.missing.size(), e.unknown.size(),
                 e.incorrect.size()));
@@ -1126,10 +1177,22 @@ public class MainActivity extends AppCompatActivity {
                 ? com.goeum.bonusglass.partb.scaffolding.GameWiringProof.provenNets(
                         arduinoDisplayProven, buttonCheck.done())
                 : java.util.Collections.emptySet();
+        java.util.Set<String> seenByAi = aiSeenNets, wrongByAi = aiWrongNets;
+        java.util.Set<String> byScreen = new java.util.HashSet<>(gameCircuit
+                ? com.goeum.bonusglass.partb.scaffolding.GameWiringProof.screenNets(screenLitSeen)
+                : java.util.Collections.<String>emptySet());
+        byScreen.removeAll(proven);
         if (gameCircuit) {
+            int onlySeen = 0;
+            for (String id : seenByAi) {
+                if (!proven.contains(id) && !byScreen.contains(id) && !wrongByAi.contains(id)) onlySeen++;
+            }
+            int total = activeCircuit.referenceNets.size();
+            int done = proven.size() + byScreen.size() + onlySeen;
             coverageSummary.setText(String.format(Locale.US,
-                    "Progress · %d / %d connections confirmed by the Arduino",
-                    proven.size(), activeCircuit.referenceNets.size()));
+                    "Progress · %d / %d\nConfirmed by Arduino %d · by the screen %d · Seen by AI %d%s",
+                    done, total, proven.size(), byScreen.size(), onlySeen,
+                    arduinoReporting ? "" : " · no Arduino connected"));
         }
         List<String> progressWords = new ArrayList<>();
         for (com.goeum.bonusglass.partb.circuit.ReferenceNet net : activeCircuit.referenceNets) {
@@ -1138,13 +1201,18 @@ public class MainActivity extends AppCompatActivity {
                 if (c.terminals.equals(net.terminals)) state = "DONE";
             for (com.goeum.bonusglass.partb.circuit.ElectricalConstraint c : e.missing)
                 if (c.terminals.equals(net.terminals)) state = "NOT YET";
-            if (proven.contains(net.id)) state = "DONE";
-            text.append(state.equals("DONE") ? "✓ " : "○ ").append(net.label).append(" · ")
+            if (gameCircuit) {
+                state = com.goeum.bonusglass.partb.scaffolding.GameWiringProof.state(
+                        net.id, proven, byScreen, seenByAi, wrongByAi, state);
+            }
+            text.append(state.startsWith("DONE") ? "✓ " : state.equals("SEEN BY AI") ? "◐ "
+                    : state.startsWith("LOOKS WRONG") ? "✕ " : "○ ").append(net.label).append(" · ")
                     .append(state).append('\n');
             progressWords.add(net.label + " " + state);
         }
         connectionProgress = "connection progress (DONE = "
-                + (gameCircuit ? "proven by the Arduino" : "seen by the camera")
+                + (gameCircuit ? "proven by the Arduino; DONE (screen on) = the camera sees the display lit, which proves its power, SDA and SCL" : "seen by the camera")
+                + ", SEEN BY AI / LOOKS WRONG (AI) = your own earlier judgment from the photo"
                 + ", UNKNOWN = not proven yet, NOT YET = seen missing): " + String.join(", ", progressWords);
         circuitGraphSummary.setText(text.toString().trim());
 
@@ -1404,6 +1472,7 @@ public class MainActivity extends AppCompatActivity {
         hintFrameCorners = null;
         reportedHintLevel = 0;
         reportedOled = null;
+        screenLitSeen = false;
         if (buttonCheckThread != null) buttonCheckThread.interrupt();
         buttonCheckThread = null;
         buttonCheck.reset();
@@ -1826,6 +1895,7 @@ public class MainActivity extends AppCompatActivity {
         String code = assistantCode.getText().toString().trim();
         getPreferences(0).edit().putString("assistant_server", url).putString("assistant_code", code).apply();
         if (agent != null) agent.setServer(url, code);
+        if (narrator != null) narrator.setRemote(url, code);
     }
 
     private void scheduleReconnect(int session) {
@@ -1887,9 +1957,13 @@ public class MainActivity extends AppCompatActivity {
                     Log.i("AiLook", "show_me not spoken: hands on the board | " + text);
                     return;
                 }
+                String questionNote = com.goeum.bonusglass.ui.QuestionCue.glassesNote(text);
+                if (questionNote != null) sendAgentGuidance(1, questionNote);
                 runOnUiThread(() -> {
-                    assistantMessage.setText("Assistant · " + text + (seen == null ? "" : "\nAI sees · " + seen));
+                    assistantMessage.setText(com.goeum.bonusglass.ui.QuestionCue.phoneLine(text)
+                            + (seen == null ? "" : "\nAI sees · " + seen));
                     String key = "agent-" + System.nanoTime();
+                    noteQuestion(key, text);
                     if (answer) narrator.speakAnswer(key, text);
                     else narrator.speak(key, text, true);
                 });
@@ -1947,6 +2021,8 @@ public class MainActivity extends AppCompatActivity {
         // A screen that turns on or goes dark is worth a look of its own: going dark after
         // wiring is the clearest sign of a swapped SDA/SCL pair or missing power.
         com.goeum.bonusglass.partb.vision.OledScreenDetector.State oled = screenState();
+        if (oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.LIT) screenLitSeen = true;
+        else if (oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.DARK) screenLitSeen = false;
         // Without power a dark screen is what a screen should be.
         boolean unpoweredDark = oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.DARK && !arduinoReporting;
         if (oled != com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN && !unpoweredDark
@@ -2055,10 +2131,12 @@ public class MainActivity extends AppCompatActivity {
     private void sayOfferOfHelp() {
         String line = "Need a hand?";
         Log.i("Scaffolding", "offer of help after a long pause");
-        sendAgentGuidance(1, line);
+        sendAgentGuidance(1, com.goeum.bonusglass.ui.QuestionCue.glassesNote(line));
         runOnUiThread(() -> {
-            assistantMessage.setText("Assistant · " + line);
-            narrator.speak("offer-" + System.nanoTime(), line, true);
+            assistantMessage.setText(com.goeum.bonusglass.ui.QuestionCue.phoneLine(line));
+            String key = "offer-" + System.nanoTime();
+            noteQuestion(key, line);
+            narrator.speak(key, line, true);
         });
     }
 
@@ -2072,12 +2150,15 @@ public class MainActivity extends AppCompatActivity {
                 : com.goeum.bonusglass.partb.scaffolding.HintLines.spoken(hintProblem, level, hasBox);
         if (line == null) return;
         Log.i("Scaffolding", "fixed hint at level " + level + ": " + line);
-        sendAgentGuidance(level, recheck != null
+        String questionNote = com.goeum.bonusglass.ui.QuestionCue.glassesNote(line);
+        sendAgentGuidance(level, questionNote != null ? questionNote : recheck != null
                 ? com.goeum.bonusglass.partb.scaffolding.HintLines.POWER_RECHECK_NOTE
                 : com.goeum.bonusglass.partb.scaffolding.HintLines.glassesNote(level, hasBox));
         runOnUiThread(() -> {
-            assistantMessage.setText("Assistant · " + line);
-            narrator.speak("hint-" + System.nanoTime(), line, true);
+            assistantMessage.setText(com.goeum.bonusglass.ui.QuestionCue.phoneLine(line));
+            String key = "hint-" + System.nanoTime();
+            noteQuestion(key, line);
+            narrator.speak(key, line, true);
         });
     }
 
@@ -2216,9 +2297,13 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showAgentProgress(AssemblyAgent.Progress progress) {
-        // On the game circuit the panel shows what the Arduino measured; a model's estimate
-        // would only flicker over it.
-        if ("arduino-dino-game".equals(activeCircuit.id)) return;
+        // On the game circuit the panel shows the Arduino's proof, and the assistant's judgment
+        // only as "seen by AI" next to it; the panel itself is drawn with the tracking results.
+        if ("arduino-dino-game".equals(activeCircuit.id)) {
+            aiSeenNets = new java.util.HashSet<>(progress.completed);
+            aiWrongNets = new java.util.HashSet<>(progress.incorrect);
+            return;
+        }
         int total = activeCircuit.referenceNets.size();
         int done = progress.completed.size();
         coverageSummary.setText(String.format(Locale.US,
@@ -2251,13 +2336,26 @@ public class MainActivity extends AppCompatActivity {
         speechRecognizer.setRecognitionListener(new RecognitionListener() {
             @Override public void onReadyForSpeech(Bundle params) {
                 assistantMicButton.setText("Listening");
-                assistantMessage.setText("Assistant · Listening for your question…");
+                if (listeningForAnswer) {
+                    assistantMessage.setText(lineBeforeListening + "\n🎤 Listening for your answer…");
+                } else {
+                    assistantMessage.setText("Assistant · Listening for your question…");
+                }
             }
             @Override public void onResults(Bundle results) {
                 assistantMicButton.setText("Mic");
                 ArrayList<String> matches = results.getStringArrayList(
                         SpeechRecognizer.RESULTS_RECOGNITION);
                 boolean asked = matches != null && !matches.isEmpty();
+                if (asked && listeningForAnswer) {
+                    float[] scores = results.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES);
+                    double confidence = scores != null && scores.length > 0 ? scores[0] : -1;
+                    asked = com.goeum.bonusglass.ui.AnswerFilter.accept(matches.get(0), confidence, false);
+                    Log.i("Conversation", (asked ? "heard " : "ignored ") + "\"" + matches.get(0)
+                            + "\" (" + confidence + ")");
+                    if (!asked) assistantMessage.setText(lineBeforeListening);
+                }
+                listeningForAnswer = false;
                 endVoiceQuestion(asked);
                 if (asked) {
                     assistantInput.setText(matches.get(0));
@@ -2265,11 +2363,20 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
             @Override public void onError(int error) {
+                boolean forAnswer = listeningForAnswer;
+                listeningForAnswer = false;
                 endVoiceQuestion(false);
                 assistantMicButton.setText("Mic");
+                if (forAnswer && (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        || error == SpeechRecognizer.ERROR_NO_MATCH)) {
+                    // No answer is an answer too: the learner kept working. Say nothing.
+                    Log.i("Conversation", "no answer (" + error + ")");
+                    assistantMessage.setText(lineBeforeListening);
+                    return;
+                }
                 assistantMessage.setText("Assistant · I could not understand that. Please try again.");
             }
-            @Override public void onBeginningOfSpeech() { }
+            @Override public void onBeginningOfSpeech() { speechBegan = true; }
             @Override public void onRmsChanged(float rmsdB) { }
             @Override public void onBufferReceived(byte[] buffer) { }
             @Override public void onEndOfSpeech() { }
@@ -2294,6 +2401,109 @@ public class MainActivity extends AppCompatActivity {
         AssemblyAgent currentAgent = agent;
         if (currentAgent != null) currentAgent.setLearnerSpeaking(true);
         speechRecognizer.startListening(speechIntent);
+    }
+
+    /** A question opens the mic once it has been spoken; a later line that asks nothing cancels that. */
+    private void noteQuestion(String key, String line) {
+        awaitingAnswerKey = com.goeum.bonusglass.ui.QuestionCue.question(line) != null ? key : null;
+    }
+
+    /** The assistant just asked something: listen for the answer, hands-free. */
+    private void listenForAnswer() {
+        if (voiceListening || narrator.isMuted()) return;
+        if (!answersAuto()) {
+            // In a noisy room the learner taps the glasses to answer; nothing listens by itself.
+            com.goeum.bonusglass.agent.GlassesVoice voice = glassesVoice;
+            if (voice != null && voice.reachable()) {
+                assistantMessage.setText(assistantMessage.getText() + "\nTap the glasses to answer.");
+            }
+            return;
+        }
+        com.goeum.bonusglass.agent.GlassesVoice voice = glassesVoice;
+        AssemblyAgent currentAgent = agent;
+        if (voice != null && voice.reachable() && currentAgent != null) {
+            // The glasses' mic is by the learner's mouth: far better than the phone's in a crowd.
+            Log.i("Conversation", "listening for an answer on the glasses");
+            narrator.startListening();
+            currentAgent.setLearnerSpeaking(true);
+            new Thread(() -> {
+                byte[] wav = voice.listen();
+                runOnUiThread(() -> {
+                    narrator.stopListening(false);
+                    currentAgent.setLearnerSpeaking(false);
+                });
+                if (wav == null) {
+                    Log.i("Conversation", "no answer");
+                    return;
+                }
+                handleHeard(currentAgent, wav, false);
+            }, "answer-glasses").start();
+            return;
+        }
+        if (speechRecognizer == null
+                || checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        listeningForAnswer = true;
+        speechBegan = false;
+        lineBeforeListening = assistantMessage.getText();
+        Log.i("Conversation", "listening for an answer on the phone");
+        startVoiceQuestion();
+        // Speech that starts late is the room, not an answer.
+        assistantMessage.postDelayed(() -> {
+            if (listeningForAnswer && !speechBegan && speechRecognizer != null) {
+                Log.i("Conversation", "no answer started within " + ANSWER_ONSET_MS + " ms");
+                speechRecognizer.cancel();
+                listeningForAnswer = false;
+                endVoiceQuestion(false);
+                assistantMicButton.setText("Mic");
+                assistantMessage.setText(lineBeforeListening);
+            }
+        }, ANSWER_ONSET_MS);
+    }
+
+    private boolean answersAuto() {
+        return getSharedPreferences(ANSWER_PREFS, MODE_PRIVATE).getBoolean(ANSWER_AUTO, false);
+    }
+
+    private void updateAnswerModeLabel() {
+        answerModeButton.setText(answersAuto() ? "Answer: auto" : "Answer: tap");
+    }
+
+    /** While connected, a tap on the glasses' temple sends what the learner says next. */
+    private void startTapToTalkLoop(com.goeum.bonusglass.agent.GlassesVoice voice, int session) {
+        new Thread(() -> {
+            int failures = 0;
+            while (connectionId == session && glassesVoice == voice) {
+                byte[] wav = voice.awaitTap();
+                if (wav != null) {
+                    failures = 0;
+                    AssemblyAgent currentAgent = agent;
+                    if (currentAgent != null) handleHeard(currentAgent, wav, true);
+                } else if (!voice.reachable()) {
+                    // No glasses (a recording replay, or an older glasses app): check now and then.
+                    try {
+                        Thread.sleep(Math.min(30_000L, 2_000L << Math.min(4, failures++)));
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }
+        }, "tap-to-talk").start();
+    }
+
+    /** Background thread: speech from the glasses, to text on the laptop, then to the assistant. */
+    private void handleHeard(AssemblyAgent currentAgent, byte[] wav, boolean deliberate) {
+        AssemblyAgent.Heard heard = currentAgent.transcribe(wav);
+        if (heard == null) return;
+        boolean accepted = com.goeum.bonusglass.ui.AnswerFilter.accept(heard.text, heard.confidence, deliberate);
+        Log.i("Conversation", (accepted ? "heard " : "ignored ") + "\"" + heard.text + "\" ("
+                + heard.confidence + (deliberate ? ", tapped)" : ")"));
+        if (!accepted) return;
+        runOnUiThread(() -> {
+            assistantInput.setText(heard.text);
+            answerCircuitQuestion();
+        });
     }
 
     private void endVoiceQuestion(boolean asked) {

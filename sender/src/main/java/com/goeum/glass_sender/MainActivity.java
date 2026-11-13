@@ -59,6 +59,14 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private AlignmentOverlayView rightAlignment;
     private static final String DISPLAY_PREFS = "display_mode";
     private AgentGuidanceServer agentGuidanceServer;
+    // Spoken answers through the glasses' own mic, near the wearer's mouth (see GlassesMic).
+    private final GlassesMic glassesMic = new GlassesMic();
+    private final java.util.concurrent.BlockingQueue<byte[]> tapAnswers =
+            new java.util.concurrent.ArrayBlockingQueue<>(1);
+    private final java.util.concurrent.atomic.AtomicBoolean micBusy =
+            new java.util.concurrent.atomic.AtomicBoolean();
+    private long touchDownMs;
+    private float touchDownX, touchDownY;
 
     private int streamWidth;
     private int streamHeight;
@@ -128,6 +136,20 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                 agentGuidanceServer.setSnapshotProvider(this::takeX3Snapshot);
                 agentGuidanceServer.setCameraControl(this::configureX3Camera);
                 agentGuidanceServer.setDisplayControl(this::handleDisplayCommand);
+                agentGuidanceServer.setAudioControl(new AgentGuidanceServer.AudioControl() {
+                    @Override public byte[] listenNow() {
+                        // Right after a question: the answer must start within 3 s.
+                        return recordWithNote(3000, 800, 8000);
+                    }
+                    @Override public byte[] awaitTapAnswer(long timeoutMs) {
+                        try {
+                            return tapAnswers.poll(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return null;
+                        }
+                    }
+                });
                 agentGuidanceServer.start();
             } catch (Exception error) {
                 Log.e("AgentGuidanceServer", "Unable to start", error);
@@ -524,7 +546,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         }
 
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
+            requestPermissions(new String[]{Manifest.permission.CAMERA,
+                    Manifest.permission.RECORD_AUDIO}, 1);
             return;
         }
 
@@ -793,6 +816,86 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
+    /**
+     * The wearer taps the temple to answer or ask. Which events the touchpad sends is not known
+     * yet, so key presses and short touches both count, and every one is logged.
+     */
+    @Override public boolean onKeyUp(int keyCode, android.view.KeyEvent event) {
+        Log.i("GlassInput", "key up " + android.view.KeyEvent.keyCodeToString(keyCode)
+                + " source " + event.getSource());
+        if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                || keyCode == android.view.KeyEvent.KEYCODE_ENTER
+                || keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
+                || keyCode == android.view.KeyEvent.KEYCODE_BUTTON_A) {
+            onTapToTalk();
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        noteTouch(event);
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
+        noteTouch(event);
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private void noteTouch(android.view.MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == android.view.MotionEvent.ACTION_DOWN) {
+            touchDownMs = event.getEventTime();
+            touchDownX = event.getX();
+            touchDownY = event.getY();
+        } else if (action == android.view.MotionEvent.ACTION_UP) {
+            long held = event.getEventTime() - touchDownMs;
+            float moved = Math.abs(event.getX() - touchDownX) + Math.abs(event.getY() - touchDownY);
+            Log.i("GlassInput", "touch source " + event.getSource() + " held " + held + " ms moved " + moved);
+            if (held < 350 && moved < 40) onTapToTalk();   // a tap, not a swipe
+        }
+    }
+
+    private void onTapToTalk() {
+        if (micBusy.get()) return;
+        new Thread(() -> {
+            // A deliberate tap: give a little longer to start speaking, and allow a full question.
+            byte[] wav = recordWithNote(4000, 900, 10000);
+            if (wav == null) return;
+            tapAnswers.clear();
+            tapAnswers.offer(wav);
+        }, "tap-to-talk").start();
+    }
+
+    /** Records with "Listening…" shown under the assistant's message. Any thread. */
+    private byte[] recordWithNote(long onsetMs, long endSilenceMs, long maxSpeechMs) {
+        if (!micBusy.compareAndSet(false, true)) return null;
+        try {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                Log.w("GlassesMic", "no mic permission");
+                return null;
+            }
+            setMicNote("Listening…");
+            byte[] wav = glassesMic.recordAnswer(onsetMs, endSilenceMs, maxSpeechMs);
+            setMicNote(wav == null ? null : "Got it…");
+            if (wav != null) {
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(() -> setMicNote(null), 4000);
+            }
+            return wav;
+        } finally {
+            micBusy.set(false);
+        }
+    }
+
+    private void setMicNote(String note) {
+        runOnUiThread(() -> {
+            if (leftAgent != null) leftAgent.setMicNote(note);
+            if (rightAgent != null) rightAgent.setMicNote(note);
+        });
+    }
+
     @Override protected void onDestroy() {
         stopCamera();
         if (agentGuidanceServer != null) {
@@ -805,7 +908,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera();
         } else {
             report("Camera permission required...");

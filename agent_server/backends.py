@@ -90,7 +90,8 @@ class DummyBackend(Backend):
             # Lets the phone's handling of a look be tried without a paid model.
             return {
                 "speak": "The two wires at the display look crossed. Want a hint?",
-                "progress": None,
+                "progress": {"completed": ["dino_power", "dino_jump"], "incorrect": ["dino_sda"],
+                             "next_step": "", "summary": "Dummy progress"},
                 "glasses": {"message": "Display wires crossed?", "level": 1},
                 "look": {"seen": "Dummy look: display wires", "kind": "notice", "holes": ["E14", "E17"],
                          "also_seen": ["white wire, Arduino 5V to + rail"], "checked": ["plus5v"]},

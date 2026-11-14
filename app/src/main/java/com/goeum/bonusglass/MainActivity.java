@@ -166,6 +166,7 @@ public class MainActivity extends AppCompatActivity {
     private static final long ANSWER_ONSET_MS = 3000L;   // later speech is the room
     /** Hands counted as on the board for this long after the last busy sample. */
     private static final long HANDS_RECENT_MS = 3000L;
+    private static final float HEAD_MOVING_SHIFT = .03f;   // of the frame per sample: overlay would lag
     private static final int BUSY_SAMPLES_FOR_WORK = 3;
     /** How long the yellow box may stay without a fresh grid fit. */
     private static final long HINT_HOLD_MS = 2000L;
@@ -973,11 +974,13 @@ public class MainActivity extends AppCompatActivity {
                         Log.i("BoardTracker", result.state + " confidence="
                                 + String.format(java.util.Locale.US, "%.2f", result.confidence)
                                 + " latencyMs=" + result.processingTimeMs
+                                + String.format(java.util.Locale.US, " shift=%.3f", boardTracker.lastShift())
                                 + " " + result.detail);
                         runOnUiThread(() -> {
                             if (connectionId == session && generation == trackingGeneration) {
                                 latestTrackingResult = result;
                                 boardTrackingOverlay.setTrackingResult(result);
+                                boardTrackingOverlay.setMoving(boardTracker.lastShift() > HEAD_MOVING_SHIFT);
                                 boardTrackingOverlay.setLandmarks(landmarks(lattice), LANDMARK_HOLES);
                                 updateAssistantForTracking(result);
                                 if (capturedForUi) {
@@ -1205,7 +1208,10 @@ public class MainActivity extends AppCompatActivity {
         if (lattice == null) return areas;   // the wire detector skips frames without a grid
         // Remembered buttons, not just this frame's: a button missed for a frame still has a body.
         {
-            for (FootprintSelector.Button b : buttonMemory.all()) {
+            List<FootprintSelector.Button> buttons = new ArrayList<>(buttonMemory.all());
+            PartBodyDetector.Result lastParts = latestParts;   // not yet remembered, already a body
+            if (lastParts != null) buttons.addAll(lastParts.buttons);
+            for (FootprintSelector.Button b : buttons) {
                 double minC = 1e9, maxC = -1e9, minR = 1e9, maxR = -1e9;
                 for (String[] side : new String[][]{b.sideA, b.sideB}) {
                     for (String hole : side) {
@@ -1215,11 +1221,9 @@ public class MainActivity extends AppCompatActivity {
                         minR = Math.min(minR, p[1]); maxR = Math.max(maxR, p[1]);
                     }
                 }
-                // Legs five rows apart belong to a large (12 mm) button, whose body is about
-                // 4.7 pitches square, and its tall cap leans further out in the view (red cap and
-                // black base read as wires up to 3.4 pitches from the center on x3pro-runner-05);
-                // a small one is about 2.5 pitches square.
-                double half = maxR - minR >= 4.5 ? 3.4 : 1.4;
+                // A large (12 mm) button's tall cap leans out in the view: its red cap read as a
+                // wire up to 4 pitches from the center on x3pro-runner-05. A small one is 2.5 wide.
+                double half = maxR - minR >= 4.5 ? 4.0 : 1.4;
                 double c = (minC + maxC) / 2, r = (minR + maxR) / 2;
                 double hc = Math.max(half, (maxC - minC) / 2 + .3), hr = Math.max(half, (maxR - minR) / 2 + .3);
                 areas.add(new double[]{c - hc, r - hr, c + hc, r - hr, c + hc, r + hr, c - hc, r + hr});
@@ -1549,6 +1553,7 @@ public class MainActivity extends AppCompatActivity {
         if (!request.exists() || !request.delete()) return;
         resistorDetector.dumpNextDetection(dir);
         jumperDetector.dumpNextDetection(dir);
+        powerDetector.dumpNextDetection(dir);
         try (java.io.FileOutputStream out =
                      new java.io.FileOutputStream(new java.io.File(dir, "tracking_frame.png"))) {
             sample.compress(Bitmap.CompressFormat.PNG, 100, out);

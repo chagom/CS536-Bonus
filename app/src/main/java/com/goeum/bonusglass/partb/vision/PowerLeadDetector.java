@@ -53,7 +53,7 @@ public final class PowerLeadDetector {
                 + ", GND " + (ground == null ? "not seen" : "black wire into " + ground.railHole);
     }
 
-    private static final int PITCH = 12;
+    private static final int PITCH = 16;   // about the source video's own hole pitch
     private static final double OUTSIDE_COLUMNS = 3, OUTSIDE_ROWS = 7;   // margin past the board
     // On-board area: terminal columns and both rails, with a little slack.
     private static final double BOARD_MIN_COLUMN = .2, BOARD_MAX_EXTRA = .8;
@@ -69,6 +69,13 @@ public final class PowerLeadDetector {
         black.reset();
     }
 
+    private java.io.File debugDirectory;
+
+    /** The next detection writes power_canonical.png and power_red_mask.png. */
+    public synchronized void dumpNextDetection(java.io.File directory) {
+        debugDirectory = directory;
+    }
+
     public synchronized Result detect(Bitmap frame, BreadboardLattice lattice) {
         if (lattice == null) return new Result(red.miss(), black.miss(), "hole grid not fitted");
         int columns = lattice.columns;
@@ -81,6 +88,14 @@ public final class PowerLeadDetector {
             Core.bitwise_or(redMask, upper, redMask);
             Core.inRange(hsv, new Scalar(0, 0, 0), new Scalar(180, 255, 55), blackMask);
             upper.release();
+            if (debugDirectory != null) {
+                Mat bgr = new Mat();
+                Imgproc.cvtColor(canonical, bgr, Imgproc.COLOR_RGB2BGR);
+                org.opencv.imgcodecs.Imgcodecs.imwrite(new java.io.File(debugDirectory, "power_canonical.png").getPath(), bgr);
+                org.opencv.imgcodecs.Imgcodecs.imwrite(new java.io.File(debugDirectory, "power_red_mask.png").getPath(), redMask);
+                bgr.release();
+                debugDirectory = null;
+            }
             Candidate r = offBoardWire(redMask, columns), b = offBoardWire(blackMask, columns);
             redMask.release();
             blackMask.release();
@@ -95,12 +110,13 @@ public final class PowerLeadDetector {
     }
 
     /**
-     * The largest wire-like blob partly off the board; its board end is farthest from the edge.
+     * The largest wire-like blob partly off the board whose board end is in a rail; else the
+     * largest at all (for the log). A jumper arching over the rail also crosses the edge.
      */
     private static Candidate offBoardWire(Mat mask, int columns) {
-        // Opening removes holes and specks, keeps wire (~7 px).
+        // A small opening drops specks but keeps thin leads (~4 px); holes fail the size checks.
         Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN,
-                Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(5, 5)));
+                Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(3, 3)));
         Mat labels = new Mat(), stats = new Mat(), centroids = new Mat();
         int count = Imgproc.connectedComponentsWithStats(mask, labels, stats, centroids);
         Candidate best = null;
@@ -113,8 +129,11 @@ public final class PowerLeadDetector {
                 // Thin: a leaning red LED also crosses the edge but is far wider.
                 if (area > Math.max(width, height) * PITCH * MAX_WIRE_WIDTH_PITCHES) continue;
                 Candidate candidate = trace(labels, label, area, columns);
-                if (candidate != null && (best == null || candidate.area > best.area))
-                    best = candidate;
+                if (candidate == null) continue;
+                boolean better = best == null
+                        || candidate.inRailZone() && !best.inRailZone()
+                        || candidate.inRailZone() == best.inRailZone() && candidate.area > best.area;
+                if (better) best = candidate;
             }
         } finally {
             labels.release();
@@ -177,8 +196,7 @@ public final class PowerLeadDetector {
     private static Lead toLead(Candidate candidate, BreadboardLattice lattice, boolean positive) {
         if (candidate == null) return null;
         // An arcing lead's visible end can fall short of the rail line, toward the terminals.
-        String side = candidate.rowPosition >= 11 + RAIL_SIDE_MARGIN ? "RJ"
-                : candidate.rowPosition <= -RAIL_SIDE_MARGIN ? "RA" : null;
+        String side = !candidate.inRailZone() ? null : candidate.rowPosition > 0 ? "RJ" : "RA";
         int column = (int) Math.round(candidate.column);
         if (side == null || column < 1 || column > lattice.columns) return null;
         float[] point = lattice.framePoint(candidate.column, candidate.rowPosition);
@@ -225,6 +243,11 @@ public final class PowerLeadDetector {
             this.rowPosition = rowPosition;
             this.area = area;
             this.detail = detail;
+        }
+
+        /** Beyond row A or J far enough to be on that side's rails. */
+        boolean inRailZone() {
+            return rowPosition >= 11 + RAIL_SIDE_MARGIN || rowPosition <= -RAIL_SIDE_MARGIN;
         }
     }
 

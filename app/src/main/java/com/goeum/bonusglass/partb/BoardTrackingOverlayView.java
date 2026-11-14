@@ -34,6 +34,14 @@ public final class BoardTrackingOverlayView extends View {
         invalidate();
     }
 
+    private boolean moving;
+
+    /** While the head moves, drawn positions lag the video, so they are hidden. */
+    public void setMoving(boolean moving) {
+        this.moving = moving;
+        invalidate();
+    }
+
     public void setTrackingResult(BoardTrackingResult result) {
         this.result = result;
         invalidate();
@@ -115,7 +123,7 @@ public final class BoardTrackingOverlayView extends View {
                 result.state, result.confidence, result.processingTimeMs), 24f, 47f, paint);
         paint.setFakeBoldText(false);
 
-        if (!result.hasDisplayPose()) return;
+        if (!result.hasDisplayPose() || moving) return;
         // Amber while the board is covered and its pose is only being carried along.
         drawPolygon(canvas, mapToView(result.outlineOrBoard()),
                 result.poseHeld ? Color.rgb(250, 204, 21) : Color.rgb(52, 211, 153), false);

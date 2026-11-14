@@ -7,6 +7,25 @@ OnePlus 12R: c1a1aa06
 Port# for streaming: 8080
 
 ### Part A
+
+#### Assignment compliance snapshot
+
+The assignment originally names the INMO Air 2/Air 3, and the instructor approved the use of another smart-glasses model. The project therefore retains the original INMO Air 2 `BONUS-PartA` implementation and uses the RayNeo X3 Pro Camera2/H.264 implementation for the continued project and final demo.
+
+Verified on 2026-11-13:
+
+- `BONUS-PartA` exists on the GitHub remote and points to commit `0b3cb00`.
+- The remote behaves as a private repository when accessed without credentials.
+- A clean archive of the tag builds both `app-debug.apk` and `sender-debug.apk` successfully with the current Android SDK.
+- The tagged sender publishes the Air 2 camera as 640x480 JPEG frames on port 8080; the tagged phone app receives `/frames` and displays it.
+- The documented USB route is Air 2 → laptop ADB forward → phone ADB reverse, while Android Studio Running Devices mirrors the phone on the laptop.
+
+Evidence still required before the final submission/demo:
+
+- Preserve the instructor's device-substitution approval with the project records.
+- Preserve the existing 90-second X3 Pro raw stream and its metadata as the one-minute-plus streaming evidence.
+- Rehearse the final X3 Pro + Android phone + laptop flow and make the final demo commands match those devices. The Air 2 instructions below remain the reproducible record of the original `BONUS-PartA` milestone.
+
 #### How to build
 1. Move to directory
 ```
@@ -27,8 +46,9 @@ cd [path_to_project_directory]/BonusGlass
 ```
 5. Grant the camera permission:
 ```
-~/Library/Android/sdk/platform-tools/adb -s YM00DEC8P06371 shell pm grant com.goeum.glass_sender
-android.permission.CAMERA
+~/Library/Android/sdk/platform-tools/adb \
+-s YM00DEC8P06371 shell pm grant \
+com.goeum.glass_sender android.permission.CAMERA
 ```
 
 6. Install Glass Viewer on OnePlus (Android)

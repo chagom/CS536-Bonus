@@ -75,9 +75,15 @@ public final class PlanarBreadboardTracker {
     private Mat motionWindow;
     private String rejectReason = "";
     private static volatile String outlineReason = "";   // for the log
+    private volatile float lastShift;   // head motion since the previous sample, frame fractions
 
     public PlanarBreadboardTracker(BoardRegion region) {
         this.region = region;
+    }
+
+    /** How far the view moved between the last two samples, as a fraction of the frame. */
+    public float lastShift() {
+        return lastShift;
     }
 
     public synchronized void reset() {
@@ -93,6 +99,7 @@ public final class PlanarBreadboardTracker {
     public synchronized BoardTrackingResult analyze(Bitmap frame) {
         long started = SystemClock.elapsedRealtime();
         float[] motion = headMotion(frame);
+        lastShift = (float) Math.hypot(motion[0], motion[1]);
         Candidate candidate = detectHoleGrid(frame);
         float required = stableCorners != null ? KEEP_TRACKING_CONFIDENCE : RELIABLE_CONFIDENCE;
         boolean weak = candidate == null || candidate.confidence < required;

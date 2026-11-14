@@ -20,6 +20,8 @@ import java.util.Locale;
  * black is GND. Uses a grid-aligned image that reaches past the rails.
  */
 public final class PowerLeadDetector {
+    /** Ends this far beyond row A or J (pitches; rails at 2.9 and 3.9) are on that side's rails. */
+    static final double RAIL_SIDE_MARGIN = 1.5;
     public static final class Lead {
         public final String railHole;      // e.g. "RJ2:12"
         public final float[] framePoint;   // where it enters the rail, normalized frame coords
@@ -174,9 +176,13 @@ public final class PowerLeadDetector {
      */
     private static Lead toLead(Candidate candidate, BreadboardLattice lattice, boolean positive) {
         if (candidate == null) return null;
+        // An arcing lead's visible end can fall short of the rail line, toward the terminals.
+        String side = candidate.rowPosition >= 11 + RAIL_SIDE_MARGIN ? "RJ"
+                : candidate.rowPosition <= -RAIL_SIDE_MARGIN ? "RA" : null;
+        int column = (int) Math.round(candidate.column);
+        if (side == null || column < 1 || column > lattice.columns) return null;
         float[] point = lattice.framePoint(candidate.column, candidate.rowPosition);
-        String rail = lattice.nearestRailHole(point[0], point[1]);
-        return rail == null ? null : new Lead(BreadboardLattice.supplyRailHole(rail, positive), point);
+        return new Lead(BreadboardLattice.supplyRailHole(side + "1:" + column, positive), point);
     }
 
     private static Mat canonical(Bitmap frame, BreadboardLattice lattice) {

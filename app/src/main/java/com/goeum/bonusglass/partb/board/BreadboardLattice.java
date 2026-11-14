@@ -25,6 +25,7 @@ public final class BreadboardLattice {
     static final double[] RAIL_POSITIONS = {-2.9, -3.9, 11 + 2.9, 11 + 3.9};
     private static final int MIN_ROW_HOLES = 8;
     private static final int MIN_COLUMN_HOLES = 3;
+    private static final int MAX_COVERED_COLUMNS = 9;   // a 0.96" OLED module is about 11 wide
 
     public final int columns;
     /**
@@ -347,8 +348,18 @@ public final class BreadboardLattice {
         int[] counts = new int[maxIndex - minIndex + 1];
         for (double[] p : terminal)
             counts[(int) Math.round((p[0] - phase) / columnPitch) - minIndex]++;
-        int[] run = longestRun(counts);
+        int[] run = longestRun(counts, 1);
         int found = run[1] - run[0] + 1;
+        if (found < columns) {
+            // A part across the middle (the OLED) hides several columns; bridge it, but only
+            // when the result is still one board's width.
+            int[] bridged = longestRun(counts, MAX_COVERED_COLUMNS);
+            int span = bridged[1] - bridged[0] + 1;
+            if (span >= columns && span <= columns + 4) {
+                run = bridged;
+                found = span;
+            }
+        }
         if (found < columns) {
             lastFailure = "only " + found + " of " + columns + " columns found";
             return null;
@@ -725,15 +736,13 @@ public final class BreadboardLattice {
         return phase < 0 ? phase + period : phase;
     }
 
-    /**
-     * Longest stretch of columns with enough holes, allowing single-column gaps.
-     */
-    private static int[] longestRun(int[] counts) {
+    /** Longest stretch of columns with enough holes, bridging gaps of up to maxGap columns. */
+    static int[] longestRun(int[] counts, int maxGap) {
         int bestStart = 0, bestEnd = -1, start = -1, lastGood = -1;
         for (int i = 0; i <= counts.length; i++) {
             boolean good = i < counts.length && counts[i] >= MIN_COLUMN_HOLES;
             if (good) {
-                if (start < 0 || i - lastGood > 2) start = i;
+                if (start < 0 || i - lastGood > maxGap + 1) start = i;
                 lastGood = i;
                 if (lastGood - start > bestEnd - bestStart) {
                     bestStart = start;

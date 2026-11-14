@@ -16,7 +16,6 @@ import org.opencv.imgproc.Imgproc;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,7 +50,7 @@ public final class JumperWireDetector {
         }
     }
 
-    private static final int PITCH = 12;
+    private static final int PITCH = 16;   // about the source video's own hole pitch
     private static final double MARGIN_COLUMNS = 1.5, MARGIN_ROWS = 5.5;   // rails at -3.9 / 14.9
     private static final int CONFIRMATION_FRAMES = 3, VOTE_WINDOW = 6;
     private static final int MISSES_BEFORE_CLEAR = 4;
@@ -65,9 +64,24 @@ public final class JumperWireDetector {
     private final Map<String, Jumper> confirmed = new LinkedHashMap<>();
     private final Map<String, Integer> misses = new LinkedHashMap<>();
     private final Map<String, Map<String, Integer>> colorVotes = new LinkedHashMap<>();   // per wire
-    private final ArrayDeque<Set<String>> recentFrames = new ArrayDeque<>();
+    private final ArrayDeque<List<Jumper>> recentFrames = new ArrayDeque<>();
     private List<double[]> excludedAreas = new ArrayList<>();   // lattice polygons
     private String lastDetail = "";
+    private java.io.File debugDirectory;   // the next detection saves its images here
+
+    /** The next detection writes jumper_canonical.png and jumper_black_mask.png. */
+    public synchronized void dumpNextDetection(java.io.File directory) {
+        debugDirectory = directory;
+    }
+
+    private void dumpDebugImages(Mat canonical, Mat blackMask) {
+        Mat bgr = new Mat();
+        Imgproc.cvtColor(canonical, bgr, Imgproc.COLOR_RGB2BGR);
+        org.opencv.imgcodecs.Imgcodecs.imwrite(new java.io.File(debugDirectory, "jumper_canonical.png").getPath(), bgr);
+        org.opencv.imgcodecs.Imgcodecs.imwrite(new java.io.File(debugDirectory, "jumper_black_mask.png").getPath(), blackMask);
+        bgr.release();
+        debugDirectory = null;
+    }
 
     /**
      * Part bodies that look like wires (button bases, the display); skipped from now on.
@@ -109,6 +123,7 @@ public final class JumperWireDetector {
             Core.inRange(hsv, new Scalar(0, 0, 0),
                     new Scalar(180, 255, brightness.val[2] * BLACK_OF_BOARD_BRIGHTNESS), mask);
             maskOutAreas(mask, excludedAreas);
+            if (debugDirectory != null) dumpDebugImages(canonical, mask);
             collectWires(mask, hsv, lattice, "black", seen, detail);
             mergeBrokenWires(seen, lattice);
             lastDetail = detail.length() == 0 ? "no jumper" : detail.toString().trim();
@@ -127,7 +142,8 @@ public final class JumperWireDetector {
                                      List<Jumper> seen, StringBuilder detail) {
         // Opening removes printed stripes and lettering.
         Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN,
-                Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(4, 4)));
+                Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE,
+                        fixedColor == null ? new Size(5, 5) : new Size(3, 3)));   // black wires are thin
         Mat labels = new Mat(), stats = new Mat(), centroids = new Mat();
         int count = Imgproc.connectedComponentsWithStats(mask, labels, stats, centroids);
         for (int label = 1; label < count && seen.size() < MAX_WIRES; label++) {
@@ -318,22 +334,31 @@ public final class JumperWireDetector {
      */
     private List<Jumper> update(List<Jumper> seen) {
         Map<String, Jumper> now = new LinkedHashMap<>();
-        for (Jumper j : seen) now.put(j.key(), j);
+        for (Jumper j : seen) now.put(identity(j), j);
         for (Map.Entry<String, Jumper> entry : now.entrySet()) {
             String key = entry.getKey();
+            Jumper jumper = entry.getValue();
             misses.remove(key);
             Map<String, Integer> votes = colorVotes.computeIfAbsent(key, k -> new LinkedHashMap<>());
-            votes.merge(entry.getValue().color, 1, Integer::sum);
-            entry.setValue(entry.getValue().withColor(majority(votes, entry.getValue().color)));
+            votes.merge(jumper.color, 1, Integer::sum);
+            jumper = jumper.withColor(majority(votes, jumper.color));
+            entry.setValue(jumper);
             if (confirmed.containsKey(key)) {
-                confirmed.put(key, entry.getValue());
+                confirmed.put(key, jumper);
                 continue;
             }
             int frames = 1;
-            for (Set<String> past : recentFrames) if (past.contains(key)) frames++;
-            if (frames >= CONFIRMATION_FRAMES) confirmed.put(key, entry.getValue());
+            for (List<Jumper> past : recentFrames) {
+                for (Jumper earlier : past) {
+                    if (sameWire(earlier, jumper)) {
+                        frames++;
+                        break;
+                    }
+                }
+            }
+            if (frames >= CONFIRMATION_FRAMES) confirmed.put(key, jumper);
         }
-        recentFrames.addLast(new HashSet<>(now.keySet()));
+        recentFrames.addLast(new ArrayList<>(now.values()));
         while (recentFrames.size() > VOTE_WINDOW - 1) recentFrames.removeFirst();
         for (String key : new ArrayList<>(confirmed.keySet())) {
             if (now.containsKey(key)) continue;
@@ -347,6 +372,32 @@ public final class JumperWireDetector {
             }
         }
         return new ArrayList<>(confirmed.values());
+    }
+
+    /** The key of the confirmed wire this one is, else its own: ends wobble as the wire arcs. */
+    private String identity(Jumper jumper) {
+        for (Map.Entry<String, Jumper> entry : confirmed.entrySet()) {
+            if (sameWire(entry.getValue(), jumper)) return entry.getKey();
+        }
+        return jumper.key();
+    }
+
+    /** Same color, and both ends within one hole (or on the same side's rails). */
+    public static boolean sameWire(Jumper a, Jumper b) {
+        if (!a.color.equals(b.color)) return false;
+        return (nearHole(a.holeA, b.holeA) && nearHole(a.holeB, b.holeB))
+                || (nearHole(a.holeA, b.holeB) && nearHole(a.holeB, b.holeA));
+    }
+
+    /** "RJ1:12" and "RJ2:13" are near (one rail side, one column); so are "E14" and "D15". */
+    static boolean nearHole(String a, String b) {
+        boolean railA = a.startsWith("R"), railB = b.startsWith("R");
+        if (railA != railB) return false;
+        int columnA = Integer.parseInt(a.substring(railA ? a.indexOf(':') + 1 : 1));
+        int columnB = Integer.parseInt(b.substring(railB ? b.indexOf(':') + 1 : 1));
+        if (Math.abs(columnA - columnB) > 1) return false;
+        if (railA) return a.charAt(1) == b.charAt(1);
+        return Math.abs(Character.toUpperCase(a.charAt(0)) - Character.toUpperCase(b.charAt(0))) <= 1;
     }
 
     // Canonical image of the terminal strip and both rails, PITCH pixels per hole.

@@ -149,8 +149,6 @@ public final class BoardTrackingOverlayView extends View {
                 paint.setStyle(Paint.Style.FILL);
                 canvas.drawCircle(p[0], p[1], 7f, paint);
                 canvas.drawCircle(p[2], p[3], 7f, paint);
-                label(canvas, "wire " + j.holeA + "–" + j.holeB,
-                        (p[0] + p[2]) / 2, (p[1] + p[3]) / 2 - 14f, color);
             }
         }
         if (parts != null && result.hasReliablePose()) {
@@ -162,13 +160,15 @@ public final class BoardTrackingOverlayView extends View {
                 canvas.drawCircle(p[0], p[1], 16f, paint);
                 label(canvas, "LED", p[0], p[1] - 24f, Color.rgb(239, 68, 68));
             }
-            if (parts.button != null && parts.buttonPoint != null) {
-                float[] p = mapToView(parts.buttonPoint);
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(4f);
-                paint.setColor(Color.rgb(148, 163, 184));
-                canvas.drawRect(p[0] - 16f, p[1] - 16f, p[0] + 16f, p[1] + 16f, paint);
-                label(canvas, "Button", p[0], p[1] + 40f, Color.rgb(148, 163, 184));
+            if (parts.button != null) {
+                for (float[] point : parts.buttonPoints) {
+                    float[] p = mapToView(point);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(4f);
+                    paint.setColor(Color.rgb(148, 163, 184));
+                    canvas.drawRect(p[0] - 16f, p[1] - 16f, p[0] + 16f, p[1] + 16f, paint);
+                    label(canvas, "Button", p[0], p[1] + 40f, Color.rgb(148, 163, 184));
+                }
             }
         }
         if (power != null && result.hasReliablePose()) {

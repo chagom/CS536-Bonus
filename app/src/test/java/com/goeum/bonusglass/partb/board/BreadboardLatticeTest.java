@@ -121,4 +121,15 @@ public class BreadboardLatticeTest {
         for (int i = 0; i < parts.length; i++) values[i] = Float.parseFloat(parts[i].trim());
         return values;
     }
+
+    @Test
+    public void runBridgesColumnsHiddenUnderAPart() {
+        int[] counts = new int[30];
+        for (int c = 0; c < 30; c++) counts[c] = c >= 11 && c <= 18 ? 0 : 6;   // an OLED over 8 columns
+        int[] strict = BreadboardLattice.longestRun(counts, 1);
+        assertEquals(11, strict[1] - strict[0] + 1);   // only one side of the part
+        int[] bridged = BreadboardLattice.longestRun(counts, 9);
+        assertEquals(0, bridged[0]);
+        assertEquals(29, bridged[1]);
+    }
 }

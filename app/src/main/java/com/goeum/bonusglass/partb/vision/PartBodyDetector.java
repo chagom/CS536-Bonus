@@ -41,16 +41,17 @@ public final class PartBodyDetector {
          * Every confirmed button, ordered by column.
          */
         public final List<FootprintSelector.Button> buttons;
-        public final float[] ledPoint, buttonPoint;   // body centers, normalized frame coords
+        public final float[] ledPoint;   // body center, normalized frame coords
+        public final List<float[]> buttonPoints;   // one per button body
         public final String detail;
 
         Result(FootprintSelector.Led led, List<FootprintSelector.Button> buttons, float[] ledPoint,
-               float[] buttonPoint, String detail) {
+               List<float[]> buttonPoints, String detail) {
             this.led = led;
             this.buttons = buttons == null ? new ArrayList<>() : buttons;
             this.button = this.buttons.isEmpty() ? null : this.buttons.get(0);
             this.ledPoint = ledPoint;
-            this.buttonPoint = buttonPoint;
+            this.buttonPoints = buttonPoints;
             this.detail = detail;
         }
     }
@@ -76,7 +77,8 @@ public final class PartBodyDetector {
     private final Voter<FootprintSelector.Led> leds = new Voter<>();
     private final Voter<List<FootprintSelector.Button>> buttons = new Voter<>();
     private boolean findLed = true;
-    private float[] ledPoint, buttonPoint;
+    private float[] ledPoint;
+    private List<float[]> buttonPoints = new ArrayList<>();
 
     /**
      * Off for circuits without an LED, so nothing red is taken for one.
@@ -96,7 +98,7 @@ public final class PartBodyDetector {
      */
     public synchronized Result detect(Bitmap frame, BreadboardLattice lattice, Set<String> blocked) {
         if (lattice == null) return new Result(leds.update(null, null), buttons.update(null, null),
-                null, null, "hole grid not fitted");
+                null, new ArrayList<>(), "hole grid not fitted");
         Mat canonical = canonical(frame, lattice), hsv = new Mat();
         StringBuilder detail = new StringBuilder();
         try {
@@ -111,7 +113,7 @@ public final class PartBodyDetector {
             }
             return new Result(leds.update(led, led == null ? null : led.holeA + "-" + led.holeB),
                     buttons.update(found.isEmpty() ? null : found, found.isEmpty() ? null : key.toString()),
-                    ledPoint, buttonPoint, detail.toString());
+                    ledPoint, buttonPoints, detail.toString());
         } finally {
             canonical.release();
             hsv.release();
@@ -157,6 +159,7 @@ public final class PartBodyDetector {
         }
         List<FootprintSelector.Button> found = new ArrayList<>();
         List<Double> foundColumns = new ArrayList<>();
+        List<float[]> points = new ArrayList<>();
         Set<String> taken = new HashSet<>(blocked == null ? Collections.<String>emptySet() : blocked);
         for (int i = 0; i < bodies.size(); i++) {
             Blob body = bodies.get(i);
@@ -173,8 +176,9 @@ public final class PartBodyDetector {
             while (at < foundColumns.size() && foundColumns.get(at) < base[0]) at++;
             found.add(at, button);
             foundColumns.add(at, base[0]);
-            if (i == 0) buttonPoint = lattice.framePoint(body.column, body.row);
+            points.add(lattice.framePoint(body.column, body.row));
         }
+        if (!points.isEmpty()) buttonPoints = points;
         if (bodies.isEmpty()) detail.append(", no button body");
         return found;
     }

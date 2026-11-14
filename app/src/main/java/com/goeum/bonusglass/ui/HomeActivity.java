@@ -15,5 +15,8 @@ public final class HomeActivity extends AppCompatActivity {
         Button start = findViewById(R.id.startNewAssemblyButton);
         start.setOnClickListener(view ->
                 startActivity(new Intent(this, CircuitSetupActivity.class)));
+        Button streamOnly = findViewById(R.id.streamOnlyButton);
+        streamOnly.setOnClickListener(view ->
+                startActivity(new Intent(this, StreamViewerActivity.class)));
     }
 }

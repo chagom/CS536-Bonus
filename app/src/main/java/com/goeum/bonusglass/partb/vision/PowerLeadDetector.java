@@ -13,6 +13,8 @@ import org.opencv.core.Scalar;
 import org.opencv.core.Size;
 import org.opencv.imgproc.Imgproc;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -35,11 +37,13 @@ public final class PowerLeadDetector {
     public static final class Result {
         public final Lead positive;   // red
         public final Lead ground;     // black
+        public final Stripes stripes;   // null without a grid
         public final String detail;
 
-        Result(Lead positive, Lead ground, String detail) {
+        Result(Lead positive, Lead ground, Stripes stripes, String detail) {
             this.positive = positive;
             this.ground = ground;
+            this.stripes = stripes;
             this.detail = detail;
         }
 
@@ -63,10 +67,14 @@ public final class PowerLeadDetector {
     private static final int MISSES_BEFORE_CLEAR = 4;
 
     private final Tracker red = new Tracker(), black = new Tracker();
+    // Votes per side for "the + rail is the outer line", from the printed red line.
+    private int outerVotesA, innerVotesA, outerVotesJ, innerVotesJ;
+    private static final int POLARITY_VOTES = 8;
 
     public synchronized void reset() {
         red.reset();
         black.reset();
+        outerVotesA = innerVotesA = outerVotesJ = innerVotesJ = 0;
     }
 
     private java.io.File debugDirectory;
@@ -77,7 +85,7 @@ public final class PowerLeadDetector {
     }
 
     public synchronized Result detect(Bitmap frame, BreadboardLattice lattice) {
-        if (lattice == null) return new Result(red.miss(), black.miss(), "hole grid not fitted");
+        if (lattice == null) return new Result(red.miss(), black.miss(), null, "hole grid not fitted");
         int columns = lattice.columns;
         Mat canonical = canonical(frame, lattice), hsv = new Mat();
         try {
@@ -96,13 +104,15 @@ public final class PowerLeadDetector {
                 bgr.release();
                 debugDirectory = null;
             }
+            Stripes stripes = Stripes.find(hsv, columns);
             Candidate r = offBoardWire(redMask, columns), b = offBoardWire(blackMask, columns);
             redMask.release();
             blackMask.release();
+            notePolarity(stripes);
             Lead positive = red.update(toLead(r, lattice, true));
             Lead ground = black.update(toLead(b, lattice, false));
-            return new Result(positive, ground, String.format(Locale.US, "red %s, black %s",
-                    r == null ? "none" : r.detail, b == null ? "none" : b.detail));
+            return new Result(positive, ground, stripes, String.format(Locale.US, "red %s, black %s | %s",
+                    r == null ? "none" : r.detail, b == null ? "none" : b.detail, stripes));
         } finally {
             canonical.release();
             hsv.release();
@@ -193,14 +203,56 @@ public final class PowerLeadDetector {
     /**
      * Rail ends only. An arcing lead hides which of a rail's two lines it is in, so color decides.
      */
-    private static Lead toLead(Candidate candidate, BreadboardLattice lattice, boolean positive) {
+    private void notePolarity(Stripes stripes) {
+        String a = stripes.positiveLine(false), j = stripes.positiveLine(true);
+        if ("RA2".equals(a)) outerVotesA++;
+        if ("RA1".equals(a)) innerVotesA++;
+        if ("RJ2".equals(j)) outerVotesJ++;
+        if ("RJ1".equals(j)) innerVotesJ++;
+    }
+
+    /** True or false once the red lines agree; null before. */
+    private Boolean plusOuter(boolean jSide) {
+        int outer = jSide ? outerVotesJ : outerVotesA, inner = jSide ? innerVotesJ : innerVotesA;
+        if (outer + inner < POLARITY_VOTES || outer == inner) return null;
+        return outer > inner;
+    }
+
+    /**
+     * True when both sides' red lines are the reverse of this kit's board (+ is RA2 and RJ1):
+     * the hole labels are probably turned around. Null until both sides are known.
+     */
+    public synchronized Boolean labelsLookFlipped() {
+        Boolean a = plusOuter(false), j = plusOuter(true);
+        if (a == null || j == null) return null;
+        if (!a && j) return true;
+        if (a && !j) return false;
+        return null;
+    }
+
+    /** The + rail line on a side ("RA1".."RJ2") once the red lines agree, else null. */
+    public synchronized String positiveLine(boolean jSide) {
+        Boolean outer = plusOuter(jSide);
+        return outer == null ? null : (jSide ? "RJ" : "RA") + (outer ? "2" : "1");
+    }
+
+    /** The rail line of that polarity, from the printed red line once known, else the kit's board. */
+    private String supplyRailHole(String railHole, boolean positive) {
+        boolean jSide = railHole.startsWith("RJ");
+        Boolean outer = plusOuter(jSide);
+        if (outer == null) return BreadboardLattice.supplyRailHole(railHole, positive);
+        String side = jSide ? "RJ" : "RA";
+        return side + (outer == positive ? "2" : "1") + railHole.substring(railHole.indexOf(':'));
+    }
+
+    private Lead toLead(Candidate candidate, BreadboardLattice lattice, boolean positive) {
         if (candidate == null) return null;
         // An arcing lead's visible end can fall short of the rail line, toward the terminals.
         String side = !candidate.inRailZone() ? null : candidate.rowPosition > 0 ? "RJ" : "RA";
         int column = (int) Math.round(candidate.column);
         if (side == null || column < 1 || column > lattice.columns) return null;
         float[] point = lattice.framePoint(candidate.column, candidate.rowPosition);
-        return new Lead(BreadboardLattice.supplyRailHole(side + "1:" + column, positive), point);
+        return new Lead(supplyRailHole(side + "1:" + column, positive), point);
     }
 
     private static Mat canonical(Bitmap frame, BreadboardLattice lattice) {
@@ -295,6 +347,123 @@ public final class PowerLeadDetector {
             confirmed = null;
             misses = 0;
             return null;
+        }
+    }
+
+    /**
+     * The printed red (+) line along each pair of rails, as a row position in pitches from row A
+     * (NaN when not seen). The rail nearer to it is positive. The blue line is too faint to use.
+     */
+    public static final class Stripes {
+        public final double redA, redJ;
+        public final double[] railsA, railsJ;   // measured rail hole rows {inner, outer}, or null
+        private static final double MIN_SHARE = .25;   // of the columns along the line
+
+        Stripes(double redA, double redJ, double[] railsA, double[] railsJ) {
+            this.redA = redA;
+            this.redJ = redJ;
+            this.railsA = railsA;
+            this.railsJ = railsJ;
+        }
+
+        static Stripes find(Mat hsv, int columns) {
+            Mat red = new Mat(), upper = new Mat();
+            Core.inRange(hsv, new Scalar(0, 40, 90), new Scalar(12, 255, 255), red);
+            Core.inRange(hsv, new Scalar(160, 40, 90), new Scalar(180, 255, 255), upper);
+            Core.bitwise_or(red, upper, red);
+            upper.release();
+            Mat gray = new Mat();
+            List<Mat> channels = new ArrayList<>();
+            Core.split(hsv, channels);
+            channels.get(2).copyTo(gray);
+            for (Mat channel : channels) channel.release();
+            double redA = strongestRow(red, columns, -5, -1.5), redJ = strongestRow(red, columns, 12.5, 16);
+            Stripes stripes = new Stripes(redA, redJ,
+                    holeRows(gray, columns, -4.7, -2.3, redA), holeRows(gray, columns, 13.3, 15.5, redJ));
+            red.release();
+            gray.release();
+            return stripes;
+        }
+
+        /**
+         * The two rows of rail holes between two row positions, inner first: rows where the
+         * brightness dips at hole spacing along the row (holes are dark dots one pitch apart).
+         */
+        private static double[] holeRows(Mat gray, int columns, double from, double to, double redLine) {
+            int x0 = (int) ((1 + OUTSIDE_COLUMNS) * PITCH), x1 = (int) ((columns + OUTSIDE_COLUMNS) * PITCH);
+            int yTop = Math.max(0, (int) ((11 + OUTSIDE_ROWS - to) * PITCH));
+            int yBottom = Math.min(gray.rows() - 1, (int) ((11 + OUTSIDE_ROWS - from) * PITCH));
+            double[] score = new double[yBottom - yTop + 1];
+            byte[] row = new byte[gray.cols()];
+            for (int y = yTop; y <= yBottom; y++) {
+                gray.get(y, 0, row);
+                // Rail holes come in groups of five, so they are not on the column grid: use the
+                // spread of brightness along the row (dots make it uneven) against its mean.
+                double sum = 0, sumSquares = 0;
+                for (int x = x0; x < x1; x++) {
+                    double v = row[x] & 0xff;
+                    sum += v;
+                    sumSquares += v * v;
+                }
+                int n = x1 - x0;
+                double mean = sum / n;
+                score[y - yTop] = Math.sqrt(Math.max(0, sumSquares / n - mean * mean)) / Math.max(1, mean);
+                double position = 11 + OUTSIDE_ROWS - y / (double) PITCH;
+                if (Math.abs(position - redLine) < .6) score[y - yTop] = 0;   // the printed line, not holes
+            }
+            // The two best peaks, rails being one pitch apart; anything else is not two hole rows.
+            int first = argmax(score, -1, 0), second = argmax(score, first, (int) (PITCH * .75));
+            if (first < 0 || second < 0) return null;
+            double gap = Math.abs(first - second) / (double) PITCH;
+            if (gap < .75 || gap > 1.3) return null;
+            double a = 11 + OUTSIDE_ROWS - (yTop + first) / (double) PITCH;
+            double b = 11 + OUTSIDE_ROWS - (yTop + second) / (double) PITCH;
+            double innerFirst = from < 0 ? Math.max(a, b) : Math.min(a, b);
+            return new double[]{innerFirst, innerFirst == a ? b : a};
+        }
+
+        private static int argmax(double[] values, int exclude, int radius) {
+            int best = -1;
+            for (int i = 0; i < values.length; i++) {
+                if (exclude >= 0 && Math.abs(i - exclude) < radius) continue;
+                if (best < 0 || values[i] > values[best]) best = i;
+            }
+            return best;
+        }
+
+        /** The row between two row positions where the mask covers most columns (3 rows smoothed). */
+        private static double strongestRow(Mat mask, int columns, double from, double to) {
+            int x0 = (int) ((1 + OUTSIDE_COLUMNS) * PITCH), x1 = (int) ((columns + OUTSIDE_COLUMNS) * PITCH);
+            int yTop = Math.max(1, (int) ((11 + OUTSIDE_ROWS - to) * PITCH));
+            int yBottom = Math.min(mask.rows() - 2, (int) ((11 + OUTSIDE_ROWS - from) * PITCH));
+            double bestShare = 0;
+            int bestY = -1;
+            for (int y = yTop; y <= yBottom; y++) {
+                double share = Core.countNonZero(mask.rowRange(y - 1, y + 2).colRange(x0, x1))
+                        / (3.0 * (x1 - x0));
+                if (share > bestShare) {
+                    bestShare = share;
+                    bestY = y;
+                }
+            }
+            return bestShare >= MIN_SHARE ? 11 + OUTSIDE_ROWS - bestY / (double) PITCH : Double.NaN;
+        }
+
+        /** The positive rail line on a side ("RA1".."RJ2"), or null when the line was not seen. */
+        public String positiveLine(boolean jSide) {
+            double red = jSide ? redJ : redA;
+            if (Double.isNaN(red)) return null;
+            String side = jSide ? "RJ" : "RA";
+            double[] seen = jSide ? railsJ : railsA;   // measured rows when found, else the usual offsets
+            double inner = seen != null ? seen[0] : BreadboardLattice.railPosition(side + "1");
+            double outer = seen != null ? seen[1] : BreadboardLattice.railPosition(side + "2");
+            return side + (Math.abs(red - inner) <= Math.abs(red - outer) ? "1" : "2");
+        }
+
+        @Override public String toString() {
+            return String.format(Locale.US, "red line A %.1f, J %.1f | rails A %s, J %s", redA, redJ,
+                    railsA == null ? "-" : String.format(Locale.US, "%.1f/%.1f", railsA[0], railsA[1]),
+                    railsJ == null ? "-" : String.format(Locale.US, "%.1f/%.1f", railsJ[0], railsJ[1]));
         }
     }
 }

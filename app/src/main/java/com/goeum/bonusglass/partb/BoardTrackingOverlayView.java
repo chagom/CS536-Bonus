@@ -35,6 +35,32 @@ public final class BoardTrackingOverlayView extends View {
     }
 
     private boolean moving;
+    private RailGuides railGuides;
+
+    /** The printed red line and the two rail rows per side, labeled + or -. */
+    public static final class RailGuides {
+        final float[] lines;   // x0,y0,x1,y1 per line, normalized frame points
+        final String[] labels;
+        final int[] colors;
+
+        public RailGuides(float[] lines, String[] labels, int[] colors) {
+            this.lines = lines;
+            this.labels = labels;
+            this.colors = colors;
+        }
+    }
+
+    private String notice;   // a short warning under the status line, or null
+
+    public void setNotice(String text) {
+        notice = text;
+        invalidate();
+    }
+
+    public void setRailGuides(RailGuides guides) {
+        railGuides = guides;
+        invalidate();
+    }
 
     /** While the head moves, drawn positions lag the video, so they are hidden. */
     public void setMoving(boolean moving) {
@@ -122,6 +148,7 @@ public final class BoardTrackingOverlayView extends View {
         canvas.drawText(String.format(Locale.US, "%s  %.2f  %d ms",
                 result.state, result.confidence, result.processingTimeMs), 24f, 47f, paint);
         paint.setFakeBoldText(false);
+        if (notice != null) label(canvas, notice, getWidth() / 2f, 100f, Color.rgb(250, 204, 21));
 
         if (!result.hasDisplayPose() || moving) return;
         // Amber while the board is covered and its pose is only being carried along.
@@ -130,6 +157,7 @@ public final class BoardTrackingOverlayView extends View {
         if (!result.hasReliablePose()) return;
         // Yellow is kept for the assistant's hint box; the fixed search region is not drawn.
         if (hint != null) drawPolygon(canvas, mapToView(hint), Color.rgb(255, 214, 10), true);
+        drawRailGuides(canvas);
         if (landmarkPoints != null && landmarkNames != null && result.hasReliablePose()) {
             float[] points = mapToView(landmarkPoints);
             paint.setTextSize(22f);
@@ -202,7 +230,30 @@ public final class BoardTrackingOverlayView extends View {
         }
     }
 
+    private void drawRailGuides(Canvas canvas) {
+        RailGuides guides = railGuides;
+        if (guides == null) return;
+        float[] lines = guides.lines;
+        String[] labels = guides.labels;
+        int[] colors = guides.colors;
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(3f);
+        for (int i = 0; i < labels.length; i++) {
+            float[] p = mapToView(new float[]{lines[i * 4], lines[i * 4 + 1], lines[i * 4 + 2], lines[i * 4 + 3]});
+            paint.setColor(colors[i]);
+            canvas.drawLine(p[0], p[1], p[2], p[3], paint);
+            // + at the right end, - at the left, so the two labels of a side do not overlap.
+            if (labels[i].equals("+")) label(canvas, labels[i], p[2] + 22f, p[3] + 8f, colors[i], false);
+            else if (!labels[i].isEmpty()) label(canvas, labels[i], p[0] - 22f, p[1] + 8f, colors[i], true);
+        }
+    }
+
     private void label(Canvas canvas, String text, float x, float y, int accent) {
+        label(canvas, text, x, y, accent, false);
+    }
+
+    /** @param accentRight the colored edge on the right, facing what the label sits left of */
+    private void label(Canvas canvas, String text, float x, float y, int accent, boolean accentRight) {
         paint.setTextSize(22f);
         paint.setFakeBoldText(true);
         float width = paint.measureText(text);
@@ -210,7 +261,8 @@ public final class BoardTrackingOverlayView extends View {
         paint.setColor(Color.argb(210, 15, 23, 42));
         canvas.drawRoundRect(x - width / 2 - 8f, y - 22f, x + width / 2 + 8f, y + 7f, 8f, 8f, paint);
         paint.setColor(accent);
-        canvas.drawRect(x - width / 2 - 8f, y - 22f, x - width / 2 - 4f, y + 7f, paint);
+        float edge = accentRight ? x + width / 2 + 4f : x - width / 2 - 8f;
+        canvas.drawRect(edge, y - 22f, edge + 4f, y + 7f, paint);
         paint.setColor(Color.WHITE);
         canvas.drawText(text, x - width / 2, y, paint);
         paint.setFakeBoldText(false);

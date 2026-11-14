@@ -35,6 +35,16 @@
         android:textStyle="bold" />
 
     <Button
+        android:id="@+id/streamOnlyButton"
+        android:layout_width="match_parent"
+        android:layout_height="60dp"
+        android:layout_marginTop="12dp"
+        android:backgroundTint="#475467"
+        android:text="Part A · Live stream only"
+        android:textColor="#FFFFFF"
+        android:textSize="16sp" />
+
+    <Button
         android:layout_width="match_parent"
         android:layout_height="60dp"
         android:layout_marginTop="12dp"

@@ -5,6 +5,7 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.BitmapFactory;
 
 import android.os.Bundle;
@@ -114,6 +115,9 @@ public class MainActivity extends AppCompatActivity {
     private TextView detectedPartsList;
     private Button demoModeButton;
     private volatile boolean emptyBoardCaptured;   // this session
+    private volatile boolean labelsFlipNoticed;
+    private volatile boolean positivePinned, groundPinned;   // supply lead recorded, no longer re-read
+    private volatile BoardTrackingOverlayView.RailGuides latestRailGuides;
     private final ResistorLeadDetector resistorDetector = new ResistorLeadDetector();
     // Hole names (A-J, 1..30) follow the wearer's view; the board may lie either way round.
     private static final int BOARD_COLUMNS = 30;
@@ -166,7 +170,7 @@ public class MainActivity extends AppCompatActivity {
     private static final long ANSWER_ONSET_MS = 3000L;   // later speech is the room
     /** Hands counted as on the board for this long after the last busy sample. */
     private static final long HANDS_RECENT_MS = 3000L;
-    private static final float HEAD_MOVING_SHIFT = .03f;   // of the frame per sample: overlay would lag
+    private static final float HEAD_MOVING_SHIFT = .08f;   // of the frame per sample: a head turn, overlay would lag
     private static final int BUSY_SAMPLES_FOR_WORK = 3;
     /** How long the yellow box may stay without a fresh grid fit. */
     private static final long HINT_HOLD_MS = 2000L;
@@ -359,6 +363,8 @@ public class MainActivity extends AppCompatActivity {
             boardTrackingOverlay.setResistorDetection(null);
             powerDetector.reset();
             latestPower = null;
+            labelsFlipNoticed = false;
+            boardTrackingOverlay.setNotice(null);
             jumperDetector.reset();
             latestJumpers = new ArrayList<>();
             partDetector.reset();
@@ -921,7 +927,9 @@ public class MainActivity extends AppCompatActivity {
                             PowerLeadDetector.Result power = powerDetector.detect(sample, lattice);
                             stages[2] = SystemClock.elapsedRealtime();
                             latestPower = power;
+                            latestRailGuides = railGuides(lattice, power.stripes);
                             Log.i("PowerDetector", power.summary() + " | " + power.detail);
+                            noteLabelsFlipped();
                             ResistorDetectionResult knownResistor = resistorResult.detected
                                     ? resistorResult : null;
                             jumperDetector.setExcludedAreas(partAreas(lattice));
@@ -1070,6 +1078,7 @@ public class MainActivity extends AppCompatActivity {
         FootprintSelector.Button button = buttonMemory.current();
         boardTrackingOverlay.setParts(latestParts);
         boardTrackingOverlay.setPowerLeads(latestPower);
+        boardTrackingOverlay.setRailGuides(latestRailGuides);
         boardTrackingOverlay.setJumpers(latestJumpers);
         VisionObservation.Outcome outcome;
         try {
@@ -1184,6 +1193,60 @@ public class MainActivity extends AppCompatActivity {
                 seen.groundRailHole != null || aiChecked.contains("gnd"));
     }
 
+    /** Lines for the overlay: each side's red printed line, and its two rail rows marked + and -. */
+    private BoardTrackingOverlayView.RailGuides railGuides(BreadboardLattice lattice,
+                                                           PowerLeadDetector.Stripes stripes) {
+        if (lattice == null || stripes == null) return null;
+        List<Float> lines = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        List<Integer> colors = new ArrayList<>();
+        for (boolean jSide : new boolean[]{false, true}) {
+            String side = jSide ? "RJ" : "RA";
+            double red = jSide ? stripes.redJ : stripes.redA;
+            double[] rails = jSide ? stripes.railsJ : stripes.railsA;
+            if (rails == null) {
+                rails = new double[]{BreadboardLattice.railPosition(side + "1"), BreadboardLattice.railPosition(side + "2")};
+            }
+            String plus = powerDetector.positiveLine(jSide);
+            if (!Double.isNaN(red)) addGuide(lattice, red, "", Color.rgb(239, 68, 68), lines, labels, colors);
+            for (int line = 0; line < 2; line++) {
+                String name = side + (line + 1);
+                String mark = plus == null ? "?" : plus.equals(name) ? "+" : "−";
+                int color = plus == null ? Color.rgb(148, 163, 184)
+                        : plus.equals(name) ? Color.rgb(251, 113, 133) : Color.rgb(96, 165, 250);
+                addGuide(lattice, rails[line], mark, color, lines, labels, colors);
+            }
+        }
+        float[] lineArray = new float[lines.size()];
+        for (int i = 0; i < lineArray.length; i++) lineArray[i] = lines.get(i);
+        int[] colorArray = new int[colors.size()];
+        for (int i = 0; i < colorArray.length; i++) colorArray[i] = colors.get(i);
+        return new BoardTrackingOverlayView.RailGuides(lineArray, labels.toArray(new String[0]), colorArray);
+    }
+
+    private static void addGuide(BreadboardLattice lattice, double rowPosition, String label, int color,
+                                 List<Float> lines, List<String> labels, List<Integer> colors) {
+        float[] a = lattice.framePoint(1, rowPosition), b = lattice.framePoint(lattice.columns, rowPosition);
+        lines.add(a[0]);
+        lines.add(a[1]);
+        lines.add(b[0]);
+        lines.add(b[1]);
+        labels.add(label);
+        colors.add(color);
+    }
+
+    /** The printed red rail lines say the hole labels are turned around: say so once. */
+    private void noteLabelsFlipped() {
+        if (labelsFlipNoticed || !Boolean.TRUE.equals(powerDetector.labelsLookFlipped())) return;
+        labelsFlipNoticed = true;
+        Log.i("PowerDetector", "red rail lines say the hole labels are turned around");
+        runOnUiThread(() -> {
+            assistantMessage.setText("Assistant · The hole labels look turned around. "
+                    + "Tap \"Hole labels\" to fix them.");
+            boardTrackingOverlay.setNotice("Hole labels look turned around");
+        });
+    }
+
     /** Runs on the tracking thread. Without a fitted grid, nothing can be said about any part. */
     private void rememberSightings(boolean gridFitted, ResistorDetectionResult resistor,
                                    PowerLeadDetector.Result power,
@@ -1192,8 +1255,10 @@ public class MainActivity extends AppCompatActivity {
         // While its body is in view but the holes are unclear, the resistor is still there.
         resistorMemory.update(resistor != null && resistor.detected ? resistor : null,
                 gridFitted && !resistorDetector.sawBodyLastFrame());
-        positiveMemory.update(power.positive, gridFitted);
-        groundMemory.update(power.ground, gridFitted);
+        // Supply leads go in first and then stay: once confirmed they are kept, even when covered,
+        // until a power problem is suspected (dark screen) or the board is reset.
+        if (!positivePinned) positivePinned = positiveMemory.update(power.positive, gridFitted) != null && power.positive != null;
+        if (!groundPinned) groundPinned = groundMemory.update(power.ground, gridFitted) != null && power.ground != null;
         jumperMemory.update(jumpers, gridFitted);
         ledMemory.update(parts.led, gridFitted);
         buttonMemory.update(parts.buttons, gridFitted);
@@ -1282,6 +1347,12 @@ public class MainActivity extends AppCompatActivity {
         }
         boolean working = lastHandsActiveMs >= 0 && now - lastHandsActiveMs < HANDS_RECENT_MS;
         int level = hintLadder.update(problem, working, now);
+        if ("display stays dark".equals(problem) && !problem.equals(hintProblem)
+                && (positivePinned || groundPinned)) {
+            Log.i("PowerDetector", "screen dark: checking the supply leads again");
+            positivePinned = false;
+            groundPinned = false;
+        }
         hintProblem = problem;
         hintLevel = level;
         double[] pointed = now < aiBoxUntilMs ? aiBox : null;
@@ -1418,6 +1489,8 @@ public class MainActivity extends AppCompatActivity {
         resistorMemory.reset();
         positiveMemory.reset();
         groundMemory.reset();
+        positivePinned = false;
+        groundPinned = false;
         jumperMemory.reset();
         ledMemory.reset();
         buttonMemory.reset();

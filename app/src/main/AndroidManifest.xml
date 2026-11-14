@@ -23,6 +23,10 @@
             android:name=".ui.CircuitSetupActivity"
             android:exported="false" />
         <activity
+            android:name=".ui.StreamViewerActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
             android:name=".ui.HomeActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">

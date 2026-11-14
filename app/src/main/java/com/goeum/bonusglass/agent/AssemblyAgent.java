@@ -6,8 +6,8 @@ import android.util.Log;
 
 import com.goeum.bonusglass.partb.circuit.CircuitDefinition;
 import com.goeum.bonusglass.partb.circuit.ComponentDefinition;
-import com.goeum.bonusglass.partb.circuit.ReferenceNet;
-import com.goeum.bonusglass.partb.circuit.TerminalDefinition;
+import com.goeum.bonusglass.partb.circuit.CircuitDefinition.ReferenceNet;
+import com.goeum.bonusglass.partb.circuit.ComponentDefinition.TerminalDefinition;
 import com.goeum.bonusglass.partb.circuit.TerminalRef;
 
 import org.json.JSONArray;
@@ -236,7 +236,6 @@ public final class AssemblyAgent {
         if (!speak.isEmpty() && current) host.onReply(speak, answer);
     }
 
-    /** What the laptop heard in a recorded answer. */
     public static final class Heard {
         public final String text;
         public final double confidence;
@@ -246,10 +245,7 @@ public final class AssemblyAgent {
         }
     }
 
-    /**
-     * Speech-to-text on the laptop (Azure, same key as the voice); not a model call.
-     * Blocks. @return what was heard, or null when the server could not transcribe it
-     */
+    /** Laptop speech-to-text (Azure; not a model call). Blocks. @return null on failure */
     public Heard transcribe(byte[] wav) {
         HttpURLConnection connection = null;
         try {

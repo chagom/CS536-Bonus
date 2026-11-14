@@ -16,7 +16,9 @@ import java.util.ArrayDeque;
 
 import org.json.JSONObject;
 
-/** Read-only local dashboard for demos and research observation. */
+/**
+ * Read-only local dashboard for demos and research observation.
+ */
 public final class ResearchDashboardServer implements Closeable {
     public static final int PORT = 8090;
     private static final String TAG = "ResearchDashboard";
@@ -73,7 +75,8 @@ public final class ResearchDashboardServer implements Closeable {
             String request = reader.readLine();
             if (request == null) return;
             String line;
-            while ((line = reader.readLine()) != null && !line.isEmpty()) { }
+            while ((line = reader.readLine()) != null && !line.isEmpty()) {
+            }
             if (request.startsWith("GET /api/state ")) {
                 respond(client, "application/json; charset=utf-8", stateJson);
             } else if (request.startsWith("GET /api/metrics.csv ")) {
@@ -123,7 +126,7 @@ public final class ResearchDashboardServer implements Closeable {
                 + "<div class='grid'><section class='card'><div class='muted'>Tracking</div><div class='big' id='tracking'>—</div><div id='vision'></div></section>"
                 + "<section class='card'><div class='muted'>Stream · <span id='mode'>CV ON</span></div><div class='big'><span id='fps'>0</span> fps</div><div id='throughput'></div><div id='jitter'></div><div id='stalls'></div><div id='latency'></div><div style='margin-top:10px'><a href='/api/metrics.csv' download style='color:#7dd3fc'>Download metrics CSV</a></div></section>"
                 + "<section class='card'><div class='muted'>Coverage</div><div class='big'><span id='coverage'>0</span>%</div><div class='bar'><div class='fill' id='fill'></div></div></section>"
-                + "<section class='card'><div class='muted'>Observed wire</div><div class='big' id='wire'>None</div><div id='wireConfidence'></div></section></div>"
+                + "</div>"
                 + "<section class='card' style='margin-top:14px'><div class='muted'>Electrical constraints</div><div class='nets' id='nets'></div></section>"
                 + "<section class='card' style='margin-top:14px'><div class='muted'>Circuit graph</div><div class='graphWrap'><svg class='graph' id='graph' viewBox='0 0 900 400'></svg></div>"
                 + "<div class='muted' style='margin-top:10px'>Dashed yellow = required but unverified · green = correct · red = incorrect · pink = physically observed wire</div></section>"
@@ -136,8 +139,7 @@ public final class ResearchDashboardServer implements Closeable {
                 + "async function tick(){try{const d=await fetch('/api/state',{cache:'no-store'}).then(r=>r.json());"
                 + "$('circuit').textContent=d.circuit||'No circuit';$('tracking').textContent=d.trackingState||'WAITING';$('tracking').style.color=d.trackingState==='TRACKING'?'#34d399':'#facc15';"
                 + "$('vision').textContent=`confidence ${Number(d.confidence||0).toFixed(2)} · ${d.holes||0} holes`;$('mode').textContent=d.cvEnabled===false?'CV OFF':'CV ON';$('fps').textContent=Number(d.receivedFps||d.fps||0).toFixed(1);$('throughput').textContent=`Application stream ${Number(d.payloadMbps||0).toFixed(2)} Mbps`;$('jitter').textContent=`Arrival jitter ${Number(d.arrivalJitterMs||0).toFixed(1)} ms`;$('stalls').textContent=`Stalls ${d.stalls||0} · ${(Number(d.stallDurationMs||0)/1000).toFixed(2)} s · decoder drops ${d.decoderDrops||0}`;$('latency').textContent=`CV ${d.processingMs||0} ms`;"
-                + "$('coverage').textContent=Math.round((d.coverage||0)*100);$('fill').style.width=`${(d.coverage||0)*100}%`;$('wire').textContent=d.wireDetected?`${d.endpointA} ↔ ${d.endpointB}`:'None';"
-                + "$('wireConfidence').textContent=d.wireDetected?`confidence ${Number(d.wireConfidence||0).toFixed(2)}`:'No physical wire confirmed';"
+                + "$('coverage').textContent=Math.round((d.coverage||0)*100);$('fill').style.width=`${(d.coverage||0)*100}%`;"
                 + "$('nets').innerHTML=(d.nets||[]).map(n=>`<div class='net ${n.state==='CORRECT'?'ok':n.state==='INCORRECT'?'bad':''}'><b>${esc(n.label)}</b> · ${esc(n.state)}</div>`).join('');graph(d);$('agent').textContent=d.assistant||'—';}catch(e){}setTimeout(tick,750)}tick();"
                 + "</script></body></html>";
     }
@@ -156,7 +158,8 @@ public final class ResearchDashboardServer implements Closeable {
                 String address = ipv4Of(network);
                 if (address != null) return address;
             }
-        } catch (Exception ignored) { }
+        } catch (Exception ignored) {
+        }
         return "127.0.0.1";
     }
 
@@ -170,8 +173,12 @@ public final class ResearchDashboardServer implements Closeable {
         return null;
     }
 
-    @Override public void close() {
+    @Override
+    public void close() {
         running = false;
-        try { server.close(); } catch (Exception ignored) { }
+        try {
+            server.close();
+        } catch (Exception ignored) {
+        }
     }
 }

@@ -16,17 +16,14 @@ import org.opencv.imgproc.Imgproc;
 import java.util.Locale;
 
 /**
- * Finds the supply leads by the agreed convention: a wire that enters the board from outside
- * (one end off the board) and ends on a power rail is the supply; red is +5 V, black is GND.
- * Wires with both ends on the board are jumpers and are left to the jumper detector.
- *
- * Works in a board-aligned image laid out on the hole grid, extended past the rails so the
- * wire can be seen leaving the board.
+ * Supply leads, by convention: a wire entering from off the board into a power rail; red is +5 V,
+ * black is GND. Uses a grid-aligned image that reaches past the rails.
  */
 public final class PowerLeadDetector {
     public static final class Lead {
         public final String railHole;      // e.g. "RJ2:12"
         public final float[] framePoint;   // where it enters the rail, normalized frame coords
+
         Lead(String railHole, float[] framePoint) {
             this.railHole = railHole;
             this.framePoint = framePoint;
@@ -37,11 +34,13 @@ public final class PowerLeadDetector {
         public final Lead positive;   // red
         public final Lead ground;     // black
         public final String detail;
+
         Result(Lead positive, Lead ground, String detail) {
             this.positive = positive;
             this.ground = ground;
             this.detail = detail;
         }
+
         public String summary() {
             return PowerLeadDetector.summary(positive, ground);
         }
@@ -94,11 +93,10 @@ public final class PowerLeadDetector {
     }
 
     /**
-     * The largest wire-like blob that is partly off the board; its on-board end is the point
-     * furthest from where it leaves the board.
+     * The largest wire-like blob partly off the board; its board end is farthest from the edge.
      */
     private static Candidate offBoardWire(Mat mask, int columns) {
-        // Opening removes holes and specks (a few pixels) but keeps insulated wire (~7 px).
+        // Opening removes holes and specks, keeps wire (~7 px).
         Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN,
                 Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(5, 5)));
         Mat labels = new Mat(), stats = new Mat(), centroids = new Mat();
@@ -110,11 +108,11 @@ public final class PowerLeadDetector {
                 int width = (int) stats.get(label, Imgproc.CC_STAT_WIDTH)[0];
                 int height = (int) stats.get(label, Imgproc.CC_STAT_HEIGHT)[0];
                 if (area < PITCH * PITCH * .6 || Math.max(width, height) < PITCH * 2.5) continue;
-                // A lead is thin. A red LED leaning off the board also crosses the edge, but it
-                // is far wider for its length.
+                // Thin: a leaning red LED also crosses the edge but is far wider.
                 if (area > Math.max(width, height) * PITCH * MAX_WIRE_WIDTH_PITCHES) continue;
                 Candidate candidate = trace(labels, label, area, columns);
-                if (candidate != null && (best == null || candidate.area > best.area)) best = candidate;
+                if (candidate != null && (best == null || candidate.area > best.area))
+                    best = candidate;
             }
         } finally {
             labels.release();
@@ -134,7 +132,11 @@ public final class PowerLeadDetector {
             for (int x = 0; x < cols; x += 2) {
                 if (row[x] != label) continue;
                 if (onBoard(x, y, columns)) inside++;
-                else { outside++; outsideX += x; outsideY += y; }
+                else {
+                    outside++;
+                    outsideX += x;
+                    outsideY += y;
+                }
             }
         }
         if (outside < 3 || inside < 3) return null;   // must cross the board edge
@@ -147,7 +149,11 @@ public final class PowerLeadDetector {
             for (int x = 0; x < cols; x += 2) {
                 if (row[x] != label || !onBoard(x, y, columns)) continue;
                 double d = Math.hypot(x - outsideX, y - outsideY);
-                if (d > bestDistance) { bestDistance = d; endX = x; endY = y; }
+                if (d > bestDistance) {
+                    bestDistance = d;
+                    endX = x;
+                    endY = y;
+                }
             }
         }
         double column = endX / (double) PITCH - OUTSIDE_COLUMNS;
@@ -164,9 +170,7 @@ public final class PowerLeadDetector {
     }
 
     /**
-     * Only rail ends count as supply leads (the user plugs supply wires into rails). A lead arcs
-     * above the board, so the camera cannot tell the two adjacent lines of a rail apart: the
-     * side is measured, and the line follows the color convention.
+     * Rail ends only. An arcing lead hides which of a rail's two lines it is in, so color decides.
      */
     private static Lead toLead(Candidate candidate, BreadboardLattice lattice, boolean positive) {
         if (candidate == null) return null;
@@ -179,7 +183,8 @@ public final class PowerLeadDetector {
         int columns = lattice.columns;
         double minColumn = -OUTSIDE_COLUMNS, maxColumn = columns + OUTSIDE_COLUMNS;
         double minRow = -OUTSIDE_ROWS, maxRow = 11 + OUTSIDE_ROWS;
-        double[][] corners = {{minColumn, maxRow}, {maxColumn, maxRow}, {maxColumn, minRow}, {minColumn, minRow}};
+        double[][] corners = {
+                {minColumn, maxRow}, {maxColumn, maxRow}, {maxColumn, minRow}, {minColumn, minRow}};
         Point[] source = new Point[4], target = new Point[4];
         for (int i = 0; i < 4; i++) {
             float[] f = lattice.framePoint(corners[i][0], corners[i][1]);
@@ -196,7 +201,11 @@ public final class PowerLeadDetector {
         Imgproc.warpPerspective(rgb, output, transform,
                 new Size((columns + 2 * OUTSIDE_COLUMNS) * PITCH, (11 + 2 * OUTSIDE_ROWS) * PITCH),
                 Imgproc.INTER_LINEAR, Core.BORDER_CONSTANT, new Scalar(255, 255, 255));
-        rgba.release(); rgb.release(); src.release(); dst.release(); transform.release();
+        rgba.release();
+        rgb.release();
+        src.release();
+        dst.release();
+        transform.release();
         return output;
     }
 
@@ -204,6 +213,7 @@ public final class PowerLeadDetector {
         final double column, rowPosition;
         final int area;
         final String detail;
+
         Candidate(double column, double rowPosition, int area, String detail) {
             this.column = column;
             this.rowPosition = rowPosition;
@@ -212,7 +222,9 @@ public final class PowerLeadDetector {
         }
     }
 
-    /** Confirms a rail over a few frames and keeps it through brief misses. */
+    /**
+     * Confirms a rail over a few frames and keeps it through brief misses.
+     */
     private static final class Tracker {
         private String pending;
         private int pendingFrames, misses;
@@ -235,7 +247,10 @@ public final class PowerLeadDetector {
                 return confirmed;
             }
             if (line.equals(pending)) pendingFrames++;
-            else { pending = line; pendingFrames = 1; }
+            else {
+                pending = line;
+                pendingFrames = 1;
+            }
             if (pendingFrames >= CONFIRMATION_FRAMES) {
                 confirmed = lead;
                 pending = null;

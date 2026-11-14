@@ -15,9 +15,8 @@ public final class AgentAvatarView extends View {
     private int level;
     private String message = "Ready";
     private long stateStartedMs;
-    private String micNote;   // "Listening…" while the mic is open, then briefly what happened
+    private String micNote;   // shown under the message
 
-    /** Shown under the message, which stays: the wearer still sees what they are answering. */
     public void setMicNote(String note) {
         micNote = note;
         invalidate();

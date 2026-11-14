@@ -5,14 +5,18 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** The short list of what has been detected, for a corner of the phone and glasses screens. */
+/**
+ * The short list of what has been detected, for a corner of the phone and glasses screens.
+ */
 public final class DetectedPartsList {
     public static final int MAX_LINES = 7;
 
-    private DetectedPartsList() { }
+    private DetectedPartsList() {
+    }
 
     /**
      * Parts come first because they are few; the newest wires fill what is left.
+     *
      * @return one line per entry joined by newlines, empty when nothing has been detected
      */
     public static String text(List<String> parts, List<String> wires) {
@@ -29,8 +33,7 @@ public final class DetectedPartsList {
     }
 
     /**
-     * The two rails on a side are one pitch apart, so one raised wire can be read on both.
-     * Entries that differ only in which of those rails they end in count as one wire.
+     * A raised wire reads on either of a side's two rails; such entries are one wire.
      */
     public static List<String> withoutRailTwins(List<String> wires) {
         Set<String> seen = new HashSet<>();
@@ -42,8 +45,7 @@ public final class DetectedPartsList {
     }
 
     /**
-     * For the glasses: a wire count, because hole names are often one off and a learner has
-     * no way to tell which ones to trust.
+     * For the glasses: a wire count, since hole names are often one off.
      */
     public static String glassesText(List<String> parts, int wireCount) {
         List<String> lines = new ArrayList<>(parts);

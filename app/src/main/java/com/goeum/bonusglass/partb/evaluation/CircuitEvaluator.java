@@ -1,11 +1,12 @@
 package com.goeum.bonusglass.partb.evaluation;
 
-import com.goeum.bonusglass.partb.board.HoleId;
+import com.goeum.bonusglass.partb.evaluation.CircuitEvaluation.IncorrectConnection;
+import com.goeum.bonusglass.partb.board.BreadboardDefinition.HoleId;
 import com.goeum.bonusglass.partb.circuit.CircuitDefinition;
-import com.goeum.bonusglass.partb.circuit.ElectricalConstraint;
+import com.goeum.bonusglass.partb.circuit.CircuitDefinition.ElectricalConstraint;
 import com.goeum.bonusglass.partb.circuit.TerminalRef;
 import com.goeum.bonusglass.partb.observation.ObservedCircuitGraph;
-import com.goeum.bonusglass.partb.observation.PhysicalWire;
+import com.goeum.bonusglass.partb.observation.ObservedCircuitGraph.PhysicalWire;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -15,10 +16,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Rebuilds connectivity from the current snapshot, so wire removal is handled correctly. */
+/**
+ * Rebuilds connectivity from the current snapshot, so wire removal is handled correctly.
+ */
 public final class CircuitEvaluator {
     public CircuitEvaluation evaluate(CircuitDefinition reference, ObservedCircuitGraph observed) {
-        if (reference == null || observed == null) throw new IllegalArgumentException("graphs required");
+        if (reference == null || observed == null)
+            throw new IllegalArgumentException("graphs required");
 
         Connectivity connectivity = buildConnectivity(observed);
         List<ElectricalConstraint> satisfied = new ArrayList<>();
@@ -35,7 +39,8 @@ public final class CircuitEvaluator {
                 unknown.add(constraint);
             } else if (outcome == ConstraintOutcome.SATISFIED) {
                 satisfied.add(constraint);
-                if (constraint.type == ElectricalConstraint.Type.REQUIRED_SAME_NET) satisfiedRequired++;
+                if (constraint.type == ElectricalConstraint.Type.REQUIRED_SAME_NET)
+                    satisfiedRequired++;
             } else if (constraint.type == ElectricalConstraint.Type.FORBIDDEN_SAME_NET) {
                 incorrect.add(forbiddenViolation(reference, constraint));
             } else {
@@ -86,8 +91,8 @@ public final class CircuitEvaluator {
     }
 
     private List<IncorrectConnection> findCrossNetShorts(CircuitDefinition reference,
-                                                          ObservedCircuitGraph observed,
-                                                          Connectivity connectivity) {
+                                                         ObservedCircuitGraph observed,
+                                                         Connectivity connectivity) {
         Map<String, Set<TerminalRef>> terminalsByRoot = new LinkedHashMap<>();
         for (Map.Entry<TerminalRef, HoleId> entry : observed.terminalPlacements.entrySet()) {
             if (!reference.containsTerminal(entry.getKey())) continue;
@@ -125,12 +130,14 @@ public final class CircuitEvaluator {
         return result;
     }
 
-    private enum ConstraintOutcome { SATISFIED, MISSING, UNKNOWN }
+    private enum ConstraintOutcome {SATISFIED, MISSING, UNKNOWN}
 
     private static final class Connectivity {
         private final Map<HoleId, HoleId> parent = new HashMap<>();
 
-        void add(HoleId hole) { parent.putIfAbsent(hole, hole); }
+        void add(HoleId hole) {
+            parent.putIfAbsent(hole, hole);
+        }
 
         void union(HoleId first, HoleId second) {
             HoleId firstRoot = find(first);
@@ -138,11 +145,14 @@ public final class CircuitEvaluator {
             if (!firstRoot.equals(secondRoot)) parent.put(firstRoot, secondRoot);
         }
 
-        String root(HoleId hole) { return find(hole).value; }
+        String root(HoleId hole) {
+            return find(hole).value;
+        }
 
         private HoleId find(HoleId hole) {
             HoleId next = parent.get(hole);
-            if (next == null) throw new IllegalArgumentException("hole is not part of board: " + hole);
+            if (next == null)
+                throw new IllegalArgumentException("hole is not part of board: " + hole);
             if (!next.equals(hole)) {
                 next = find(next);
                 parent.put(hole, next);

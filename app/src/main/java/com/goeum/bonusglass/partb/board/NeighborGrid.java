@@ -6,14 +6,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Bucket grid for "which holes are near this hole" queries. Hole detection yields a few
- * hundred points per frame; comparing all pairs costs ~100k distance checks per pass and was
- * the main per-frame cost. With cells as large as the search radius only the 3x3 surrounding
- * cells are visited. Pure Java.
+ * Bucket grid for neighbor queries among a few hundred holes; visits only the 3x3 nearby cells.
  */
 public final class NeighborGrid {
     public interface PairVisitor {
-        /** Called once per unordered pair (i < j) closer than the radius. */
+        /**
+         * Called once per unordered pair (i < j) closer than the radius.
+         */
         void visit(int i, int j, double dx, double dy, double distance);
     }
 
@@ -32,7 +31,10 @@ public final class NeighborGrid {
 
     public static NeighborGrid of(List<double[]> points, double cellSize) {
         double[] xs = new double[points.size()], ys = new double[points.size()];
-        for (int i = 0; i < points.size(); i++) { xs[i] = points.get(i)[0]; ys[i] = points.get(i)[1]; }
+        for (int i = 0; i < points.size(); i++) {
+            xs[i] = points.get(i)[0];
+            ys[i] = points.get(i)[1];
+        }
         return new NeighborGrid(xs, ys, cellSize);
     }
 
@@ -40,7 +42,9 @@ public final class NeighborGrid {
         return xs.length;
     }
 
-    /** Visits every pair closer than {@code radius} (radius must not exceed the cell size). */
+    /**
+     * Visits every pair closer than {@code radius} (radius must not exceed the cell size).
+     */
     public void forEachPairWithin(double radius, PairVisitor visitor) {
         for (int i = 0; i < xs.length; i++) {
             int cx = cellOf(xs[i]), cy = cellOf(ys[i]);
@@ -60,8 +64,7 @@ public final class NeighborGrid {
     }
 
     /**
-     * Distance from point i to its nearest other point, searching outward ring by ring up to
-     * {@code maxRadius}; Double.MAX_VALUE when there is none that close.
+     * Nearest other point within {@code maxRadius}, searching ring by ring; MAX_VALUE if none.
      */
     public double nearestDistance(int i, double maxRadius) {
         int cx = cellOf(xs[i]), cy = cellOf(ys[i]);
@@ -85,7 +88,9 @@ public final class NeighborGrid {
         return best <= maxRadius ? best : Double.MAX_VALUE;
     }
 
-    /** Indices of points within {@code radius} of point i (radius at most one cell). */
+    /**
+     * Indices of points within {@code radius} of point i (radius at most one cell).
+     */
     public List<Integer> neighbors(int i, double radius) {
         List<Integer> result = new ArrayList<>();
         int cx = cellOf(xs[i]), cy = cellOf(ys[i]);

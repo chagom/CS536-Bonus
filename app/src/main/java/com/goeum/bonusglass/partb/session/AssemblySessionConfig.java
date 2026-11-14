@@ -2,7 +2,9 @@ package com.goeum.bonusglass.partb.session;
 
 import android.content.Intent;
 
-/** Immutable setup choices passed to the existing assembly/streaming screen. */
+/**
+ * Immutable setup choices passed to the existing assembly/streaming screen.
+ */
 public final class AssemblySessionConfig {
     public static final String EXTRA_CIRCUIT_ID = "assembly.circuit_id";
     public static final String EXTRA_INPUT_MODE = "assembly.input_mode";

@@ -1,10 +1,10 @@
 package com.goeum.bonusglass.partb.evaluation;
 
+import com.goeum.bonusglass.partb.observation.ObservedCircuitGraph;
 import com.goeum.bonusglass.partb.board.BreadboardDefinition;
 import com.goeum.bonusglass.partb.circuit.CircuitCatalog;
 import com.goeum.bonusglass.partb.circuit.CircuitDefinition;
 import com.goeum.bonusglass.partb.circuit.TerminalRef;
-import com.goeum.bonusglass.partb.observation.ManualObservedCircuitEditor;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -31,8 +31,8 @@ public final class CircuitEvaluatorTest {
     }
 
     @Test public void equivalentHolesAndFreeAssemblyOrderAreAccepted() {
-        ManualObservedCircuitEditor firstOrder = completeAssembly();
-        ManualObservedCircuitEditor differentOrder = new ManualObservedCircuitEditor(board)
+        ObservedCircuitGraph.Builder firstOrder = completeAssembly();
+        ObservedCircuitGraph.Builder differentOrder = new ObservedCircuitGraph.Builder(board)
                 .addWire("ground-wire", "A2", "N3")
                 .placeTerminal(ref("led", "cathode"), "E2")
                 .placeTerminal(ref("source", "gnd"), "N1")
@@ -50,7 +50,7 @@ public final class CircuitEvaluatorTest {
     }
 
     @Test public void removingWireRecomputesConnectivity() {
-        ManualObservedCircuitEditor editor = completeAssembly();
+        ObservedCircuitGraph.Builder editor = completeAssembly();
         assertTrue(evaluator.evaluate(reference, editor.build()).complete);
 
         CircuitEvaluation afterRemoval = evaluator.evaluate(reference,
@@ -61,7 +61,7 @@ public final class CircuitEvaluatorTest {
     }
 
     @Test public void shortBetweenReferenceNetsIsIncorrectEvenAtFullCoverage() {
-        ManualObservedCircuitEditor editor = completeAssembly()
+        ObservedCircuitGraph.Builder editor = completeAssembly()
                 .addWire("short", "P2", "C1");
         CircuitEvaluation result = evaluator.evaluate(reference, editor.build());
 
@@ -71,7 +71,7 @@ public final class CircuitEvaluatorTest {
     }
 
     @Test public void uncertainObservationIsNotReportedAsMissing() {
-        ManualObservedCircuitEditor editor = completeAssembly()
+        ObservedCircuitGraph.Builder editor = completeAssembly()
                 .removeWire("ground-wire")
                 .markConstraintUnknown("required_ground");
         CircuitEvaluation result = evaluator.evaluate(reference, editor.build());
@@ -88,8 +88,8 @@ public final class CircuitEvaluatorTest {
         assertTrue(result.incorrect.isEmpty());
     }
 
-    private ManualObservedCircuitEditor completeAssembly() {
-        return new ManualObservedCircuitEditor(board)
+    private ObservedCircuitGraph.Builder completeAssembly() {
+        return new ObservedCircuitGraph.Builder(board)
                 .placeTerminal(ref("source", "5v"), "P1")
                 .placeTerminal(ref("resistor", "a"), "P3")
                 .placeTerminal(ref("resistor", "b"), "A1")

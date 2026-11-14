@@ -6,7 +6,7 @@ import android.graphics.BitmapRegionDecoder;
 import android.graphics.Rect;
 import android.util.Log;
 
-import com.goeum.bonusglass.partb.model.BoardRegion;
+import com.goeum.bonusglass.partb.model.BoardTrackingResult.BoardRegion;
 import com.goeum.bonusglass.partb.model.BoardTrackingResult;
 
 import org.opencv.android.Utils;
@@ -19,10 +19,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * Fetches a full-resolution still from the glasses and returns a sharp, perspective-corrected
- * image of the breadboard. The board is located again inside the still (the still has a wider
- * field of view than the video, and the head may move while it is taken), then only the board
- * area is decoded at full resolution.
+ * A sharp, rectified board image from a full-resolution glasses still. The board is found again
+ * in the still (wider view, head may move), then only its area is decoded at full size.
  */
 public final class HighResBoardCapture {
     public static final class Result {
@@ -38,24 +36,23 @@ public final class HighResBoardCapture {
     private static final String TAG = "HighResBoardCapture";
     private static final int CONNECT_TIMEOUT_MS = 2000;
     private static final int READ_TIMEOUT_MS = 8000;
-    // Detection runs on a reduced copy; the tracker analyzes at most 1280 px wide anyway.
+    // Detection runs on a reduced copy (the tracker uses at most 1280 px).
     private static final int DETECTION_SAMPLE_SIZE = 2;
     private static final float CROP_MARGIN = .08f;
-    // The tracker's quad hugs the terminal strips; widen it across the board so the power
-    // rails (where the supply connects) are in the picture too.
+    // Widen the tracker's quad across the board to include the power rails.
     private static final double SHORT_AXIS_SCALE = 1.5;
     private static final double LONG_AXIS_SCALE = 1.06;
-    // The still and the video differ a little in field of view, so the board's share of the
-    // frame should roughly match; a large mismatch means something else (a sleeve, a keyboard)
-    // was taken for the hole grid.
+    // The board's share of the frame should roughly match the video's; else it found a sleeve or keyboard.
     private static final float MIN_AREA_RATIO_TO_VIDEO = .3f;
     private static final float MAX_AREA_RATIO_TO_VIDEO = 3.5f;
     private static final float MIN_CONFIDENCE_WITHOUT_VIDEO = .65f;
 
-    private HighResBoardCapture() {}
+    private HighResBoardCapture() {
+    }
 
     /**
      * Returns null when the still cannot be fetched or the board is not found in it.
+     *
      * @param videoCorners the board as currently tracked in the video, or null if not tracked
      */
     public static Result capture(String snapshotUrl, float[] videoCorners, int outWidth, int outHeight) {
@@ -135,8 +132,7 @@ public final class HighResBoardCapture {
     }
 
     /**
-     * Scales the quad about its center, more across the board than along it. Corners are
-     * ordered so that edge 0-1 is a long side (see PlanarBreadboardTracker).
+     * Scales the quad about its center, more across than along (edge 0-1 is a long side).
      */
     private static float[] widenAcrossBoard(float[] corners, int width, int height) {
         double[] x = new double[4], y = new double[4];

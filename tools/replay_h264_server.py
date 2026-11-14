@@ -95,6 +95,12 @@ def serve_control(client, stills):
     """Port 8082: stills for /snapshot; the glasses display commands are accepted and ignored."""
     with client:
         request = client.recv(4096)
+        if request.startswith((b"GET /listen", b"GET /tap-answer")):
+            # Like glasses where nobody speaks; /tap-answer is held open as the real one is.
+            if request.startswith(b"GET /tap-answer"):
+                time.sleep(25)
+            client.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
         if not request.startswith(b"GET /snapshot"):
             client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             return

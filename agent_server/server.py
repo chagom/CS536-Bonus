@@ -208,7 +208,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             if self.path == "/v1/transcribe":
-                # Raw WAV from the glasses' mic, not JSON.
                 length = int(self.headers.get("Content-Length", "0"))
                 if length <= 44 or length > MAX_AUDIO_BYTES:
                     raise ValueError("missing or oversized audio")

@@ -6,7 +6,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** One component instance and the terminals that must be observed on the board. */
+/**
+ * One component instance and the terminals that must be observed on the board.
+ */
 public final class ComponentDefinition {
     public final String id;
     public final String type;
@@ -35,5 +37,19 @@ public final class ComponentDefinition {
             if (terminal.id.equals(terminalId)) return true;
         }
         return false;
+    }
+
+    public static final class TerminalDefinition {
+        public enum Polarity {NONE, POSITIVE, NEGATIVE}
+
+        public final String id;
+        public final String label;
+        public final Polarity polarity;
+
+        public TerminalDefinition(String id, String label, Polarity polarity) {
+            this.id = TerminalRef.requireText(id, "terminal id");
+            this.label = TerminalRef.requireText(label, "terminal label");
+            this.polarity = polarity == null ? Polarity.NONE : polarity;
+        }
     }
 }

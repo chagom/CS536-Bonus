@@ -5,9 +5,7 @@ import java.util.Iterator;
 import java.util.List;
 
 /**
- * Remembers parts between sightings, so a hand over the board does not empty the checklist.
- * A part is forgotten only after it stays unseen for many frames in which the board could be
- * examined; frames without a fitted hole grid say nothing about it. Pure Java for unit tests.
+ * Keeps parts through a covering hand: forgotten only after many unseen frames with a fitted grid.
  */
 public final class SightingMemory<T> {
     public interface SamePart<T> {
@@ -17,14 +15,19 @@ public final class SightingMemory<T> {
     private static final class Entry<T> {
         T value;
         int misses;
-        Entry(T value) { this.value = value; }
+
+        Entry(T value) {
+            this.value = value;
+        }
     }
 
     private final int missesToForget;
     private final SamePart<T> samePart;
     private final List<Entry<T>> entries = new ArrayList<>();
 
-    /** For a part that exists once on the board: a new sighting replaces the old one. */
+    /**
+     * For a part that exists once on the board: a new sighting replaces the old one.
+     */
     public SightingMemory(int missesToForget) {
         this(missesToForget, (remembered, seen) -> true);
     }
@@ -34,7 +37,9 @@ public final class SightingMemory<T> {
         this.samePart = samePart;
     }
 
-    /** @return the remembered part, or null */
+    /**
+     * @return the remembered part, or null
+     */
     public synchronized T update(T seen, boolean boardVisible) {
         List<T> sightings = new ArrayList<>();
         if (seen != null) sightings.add(seen);
@@ -42,14 +47,17 @@ public final class SightingMemory<T> {
         return current();
     }
 
-    /** @return every remembered part, in the order they were first seen */
+    /**
+     * @return every remembered part, in the order they were first seen
+     */
     public synchronized List<T> update(List<T> seen, boolean boardVisible) {
         List<Entry<T>> matched = new ArrayList<>();
         for (T sighting : seen) {
             Entry<T> entry = null;
             for (Iterator<Entry<T>> it = entries.iterator(); it.hasNext(); ) {
                 Entry<T> candidate = it.next();
-                if (matched.contains(candidate) || !samePart.same(candidate.value, sighting)) continue;
+                if (matched.contains(candidate) || !samePart.same(candidate.value, sighting))
+                    continue;
                 if (entry == null) entry = candidate;
                 else it.remove();   // two memories turned out to be one part
             }
@@ -84,7 +92,9 @@ public final class SightingMemory<T> {
         entries.clear();
     }
 
-    /** True when two hole names are at most one row and one column apart, e.g. E3 and D4. */
+    /**
+     * True when two hole names are at most one row and one column apart, e.g. E3 and D4.
+     */
     public static boolean holesAdjacent(String a, String b) {
         if (a.equals(b)) return true;
         if (!isTerminalHole(a) || !isTerminalHole(b)) return false;

@@ -38,7 +38,9 @@ public final class StreamMetrics {
         jitterNs = payloadMbps = receivedFps = 0;
     }
 
-    /** Records one complete packet immediately after it arrives from the TCP stream. */
+    /**
+     * Records one complete packet immediately after it arrives from the TCP stream.
+     */
     public synchronized void record(int payloadBytes, long presentationTimeUs, boolean videoFrame,
                                     boolean acceptedByDecoder, long arrivalNs) {
         if (payloadBytes <= 0) return;

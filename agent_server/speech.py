@@ -54,7 +54,7 @@ def azure_ssml(text, voice=AZURE_VOICE):
 
 
 def parse_azure_recognition(payload):
-    """(text, confidence) from Azure's detailed short-audio result; ("", 0.0) when nothing was said."""
+    """(text, confidence); ("", 0.0) when nothing was said."""
     if payload.get("RecognitionStatus") != "Success":
         return "", 0.0
     best = (payload.get("NBest") or [{}])[0]
@@ -75,8 +75,7 @@ class Speech:
         return bool(self.azure_key and self.azure_region)
 
     def transcribe(self, wav):
-        """Azure speech-to-text for one short answer (16 kHz mono WAV from the glasses' mic).
-        @return (text, confidence); ("", 0.0) when nothing was said"""
+        """Azure speech-to-text for a short 16 kHz WAV. Returns (text, confidence)."""
         request = urllib.request.Request(
             "https://%s.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1"
             "?language=en-US&format=detailed&profanity=raw" % self.azure_region,

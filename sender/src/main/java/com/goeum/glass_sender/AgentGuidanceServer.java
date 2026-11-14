@@ -22,11 +22,9 @@ public final class AgentGuidanceServer implements Closeable {
     /** Display commands from the phone: /display, /calib and /overlay with query parameters. */
     public interface DisplayControl { String handle(String path, java.util.Map<String, String> query); }
     private volatile DisplayControl displayControl;
-    /** The glasses' mic, for spoken answers; see {@link GlassesMic}. */
+    /** The glasses' mic. Both return WAV, or null. */
     public interface AudioControl {
-        /** Records an answer now (the assistant just asked something). @return WAV, or null */
         byte[] listenNow();
-        /** Waits for the wearer to tap and speak. @return WAV, or null when the wait ran out */
         byte[] awaitTapAnswer(long timeoutMs);
     }
     private volatile AudioControl audioControl;

@@ -26,20 +26,20 @@ def addresses():
 
 
 def main():
-    print("이 노트북 주소:", ", ".join(addresses()) or "(없음 - Wi-Fi에 연결돼 있나요?)")
+    print("This laptop's address:", ", ".join(addresses()) or "(none - is Wi-Fi connected?)")
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     if hasattr(socket, "SO_REUSEPORT"):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     sock.bind(("0.0.0.0", PORT))
     sock.settimeout(10)
-    print(f"UDP {PORT}에서 Arduino 메시지를 기다리는 중... (Ctrl+C로 끝)", flush=True)
+    print(f"Waiting for Arduino messages on UDP {PORT}... (Ctrl+C to stop)", flush=True)
     while True:
         try:
             data, sender = sock.recvfrom(512)
             print(time.strftime("%H:%M:%S"), sender[0], data.decode(errors="replace").strip(), flush=True)
         except socket.timeout:
-            print(time.strftime("%H:%M:%S"), "10초 동안 아무것도 안 옴", flush=True)
+            print(time.strftime("%H:%M:%S"), "nothing for 10 s", flush=True)
 
 
 if __name__ == "__main__":

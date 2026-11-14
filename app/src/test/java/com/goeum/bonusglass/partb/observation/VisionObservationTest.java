@@ -7,7 +7,7 @@ import com.goeum.bonusglass.partb.board.BreadboardDefinition;
 import com.goeum.bonusglass.partb.board.BreadboardLattice;
 import com.goeum.bonusglass.partb.circuit.CircuitCatalog;
 import com.goeum.bonusglass.partb.circuit.CircuitDefinition;
-import com.goeum.bonusglass.partb.circuit.ElectricalConstraint;
+import com.goeum.bonusglass.partb.circuit.CircuitDefinition.ElectricalConstraint;
 
 import org.junit.Test;
 

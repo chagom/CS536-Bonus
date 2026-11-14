@@ -10,18 +10,18 @@ import android.util.AttributeSet;
 import android.view.View;
 
 import com.goeum.bonusglass.partb.model.BoardTrackingResult;
-import com.goeum.bonusglass.partb.model.WireDetectionResult;
 import com.goeum.bonusglass.partb.model.ResistorDetectionResult;
 
 import java.util.Locale;
 
-/** Debug overlay for the markerless board outline and projected board-local region. */
+/**
+ * Debug overlay for the markerless board outline and projected board-local region.
+ */
 public final class BoardTrackingOverlayView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final Matrix videoTransform = new Matrix();
     private BoardTrackingResult result;
-    private WireDetectionResult wire;
     private ResistorDetectionResult resistor;
 
     public BoardTrackingOverlayView(Context context, AttributeSet attributes) {
@@ -41,13 +41,7 @@ public final class BoardTrackingOverlayView extends View {
 
     public void clearTracking() {
         result = null;
-        wire = null;
         resistor = null;
-        invalidate();
-    }
-
-    public void setWireDetection(WireDetectionResult wire) {
-        this.wire = wire;
         invalidate();
     }
 
@@ -55,7 +49,8 @@ public final class BoardTrackingOverlayView extends View {
 
     private java.util.List<com.goeum.bonusglass.partb.vision.JumperWireDetector.Jumper> jumpers;
 
-    public void setJumpers(java.util.List<com.goeum.bonusglass.partb.vision.JumperWireDetector.Jumper> jumpers) {
+    public void setJumpers(
+            java.util.List<com.goeum.bonusglass.partb.vision.JumperWireDetector.Jumper> jumpers) {
         this.jumpers = jumpers;
         invalidate();
     }
@@ -64,7 +59,9 @@ public final class BoardTrackingOverlayView extends View {
 
     private float[] hint;
 
-    /** The assistant's "look around here" box: four corners in normalized frame coordinates. */
+    /**
+     * The assistant's "look around here" box: four corners in normalized frame coordinates.
+     */
     public void setHint(float[] corners) {
         hint = corners == null || corners.length != 8 ? null : corners.clone();
         postInvalidate();
@@ -83,7 +80,9 @@ public final class BoardTrackingOverlayView extends View {
     private float[] landmarkPoints;
     private String[] landmarkNames;
 
-    /** Corner holes of the fitted grid (e.g. A1, A30, J1, J30) so the wearer can check the naming. */
+    /**
+     * Corner holes of the fitted grid (e.g. A1, A30, J1, J30) so the wearer can check the naming.
+     */
     public void setLandmarks(float[] points, String[] names) {
         landmarkPoints = points == null ? null : points.clone();
         landmarkNames = names;
@@ -95,7 +94,8 @@ public final class BoardTrackingOverlayView extends View {
         invalidate();
     }
 
-    @Override protected void onDraw(Canvas canvas) {
+    @Override
+    protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (result == null) return;
 
@@ -122,16 +122,6 @@ public final class BoardTrackingOverlayView extends View {
         if (!result.hasReliablePose()) return;
         // Yellow is kept for the assistant's hint box; the fixed search region is not drawn.
         if (hint != null) drawPolygon(canvas, mapToView(hint), Color.rgb(255, 214, 10), true);
-        if (wire != null && wire.detected && wire.imageEndpoints != null) {
-            float[] endpoints = mapToView(wire.imageEndpoints);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(8f);
-            paint.setColor(Color.rgb(244, 63, 94));
-            canvas.drawLine(endpoints[0], endpoints[1], endpoints[2], endpoints[3], paint);
-            paint.setStyle(Paint.Style.FILL);
-            canvas.drawCircle(endpoints[0], endpoints[1], 13f, paint);
-            canvas.drawCircle(endpoints[2], endpoints[3], 13f, paint);
-        }
         if (landmarkPoints != null && landmarkNames != null && result.hasReliablePose()) {
             float[] points = mapToView(landmarkPoints);
             paint.setTextSize(22f);
@@ -159,7 +149,8 @@ public final class BoardTrackingOverlayView extends View {
                 paint.setStyle(Paint.Style.FILL);
                 canvas.drawCircle(p[0], p[1], 7f, paint);
                 canvas.drawCircle(p[2], p[3], 7f, paint);
-                label(canvas, "wire " + j.holeA + "–" + j.holeB, (p[0] + p[2]) / 2, (p[1] + p[3]) / 2 - 14f, color);
+                label(canvas, "wire " + j.holeA + "–" + j.holeB,
+                        (p[0] + p[2]) / 2, (p[1] + p[3]) / 2 - 14f, color);
             }
         }
         if (parts != null && result.hasReliablePose()) {
@@ -219,13 +210,20 @@ public final class BoardTrackingOverlayView extends View {
 
     private static int wireColor(String name) {
         switch (name) {
-            case "red": return Color.rgb(239, 68, 68);
-            case "orange": return Color.rgb(249, 115, 22);
-            case "yellow": return Color.rgb(250, 204, 21);
-            case "green": return Color.rgb(34, 197, 94);
-            case "blue": return Color.rgb(59, 130, 246);
-            case "purple": return Color.rgb(168, 85, 247);
-            default: return Color.WHITE;
+            case "red":
+                return Color.rgb(239, 68, 68);
+            case "orange":
+                return Color.rgb(249, 115, 22);
+            case "yellow":
+                return Color.rgb(250, 204, 21);
+            case "green":
+                return Color.rgb(34, 197, 94);
+            case "blue":
+                return Color.rgb(59, 130, 246);
+            case "purple":
+                return Color.rgb(168, 85, 247);
+            default:
+                return Color.WHITE;
         }
     }
 

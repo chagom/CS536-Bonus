@@ -15,8 +15,7 @@ import org.opencv.imgproc.Imgproc;
 import java.io.ByteArrayOutputStream;
 
 /**
- * Measures how much the board surface changes between samples, in board coordinates so that
- * head motion is cancelled out. Hands working on the board show up as large changes.
+ * Change of the board surface between samples, in board coordinates; hands show as large changes.
  */
 public final class BoardActivityMeter {
     private static final int SAMPLE_WIDTH = 160;
@@ -31,7 +30,9 @@ public final class BoardActivityMeter {
         previous = null;
     }
 
-    /** Mean absolute gray-level change (0-255) since the last sample, or -1 without a pose. */
+    /**
+     * Mean absolute gray-level change (0-255) since the last sample, or -1 without a pose.
+     */
     public synchronized float update(Bitmap frame, BoardTrackingResult board) {
         if (board == null || !board.hasReliablePose()) {
             reset();
@@ -55,7 +56,9 @@ public final class BoardActivityMeter {
         return activity;
     }
 
-    /** Perspective-corrects the board into a width x height RGBA image. */
+    /**
+     * Perspective-corrects the board into a width x height RGBA image.
+     */
     public static Mat rectify(Bitmap frame, float[] corners, int width, int height) {
         Mat source = new Mat(), output = new Mat();
         Utils.bitmapToMat(frame, source);
@@ -69,11 +72,16 @@ public final class BoardActivityMeter {
                 new Point(width - 1, height - 1), new Point(0, height - 1));
         Mat transform = Imgproc.getPerspectiveTransform(src, dst);
         Imgproc.warpPerspective(source, output, transform, new Size(width, height));
-        source.release(); src.release(); dst.release(); transform.release();
+        source.release();
+        src.release();
+        dst.release();
+        transform.release();
         return output;
     }
 
-    /** JPEG of the perspective-corrected board, sized for the language model. */
+    /**
+     * JPEG of the perspective-corrected board, sized for the language model.
+     */
     public static byte[] rectifiedJpeg(Bitmap frame, float[] corners, int width, int height) {
         Mat rectified = rectify(frame, corners, width, height);
         Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
@@ -84,7 +92,9 @@ public final class BoardActivityMeter {
         return jpeg;
     }
 
-    /** JPEG of the whole frame scaled to at most maxWidth, for when the board is not tracked. */
+    /**
+     * JPEG of the whole frame scaled to at most maxWidth, for when the board is not tracked.
+     */
     public static byte[] frameJpeg(Bitmap frame, int maxWidth) {
         float scale = Math.min(1f, maxWidth / (float) frame.getWidth());
         Bitmap scaled = Bitmap.createScaledBitmap(frame,

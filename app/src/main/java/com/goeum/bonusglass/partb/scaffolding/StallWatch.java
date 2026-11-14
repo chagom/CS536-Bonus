@@ -1,9 +1,7 @@
 package com.goeum.bonusglass.partb.scaffolding;
 
 /**
- * Notices a learner who has stopped with nothing measurably wrong: hands off the board and the
- * board unchanged for a long while. That is the one sign of being stuck the sensors can give
- * when no check has failed. It fires once, and only further work on the board re-arms it.
+ * Hands off and the board unchanged for a long while, with nothing wrong: fires once until more work.
  */
 public final class StallWatch {
     public static final long STALL_MS = 90_000L;
@@ -14,7 +12,9 @@ public final class StallWatch {
     private long lastUpdateMs;
     private boolean fired;
 
-    /** Replaces the wait, for a short demo. */
+    /**
+     * Replaces the wait, for a short demo.
+     */
     public synchronized void setStallMs(long ms) {
         stallMs = ms;
     }

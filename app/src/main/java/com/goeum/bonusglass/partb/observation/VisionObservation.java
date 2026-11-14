@@ -3,7 +3,7 @@ package com.goeum.bonusglass.partb.observation;
 import com.goeum.bonusglass.partb.board.BreadboardDefinition;
 import com.goeum.bonusglass.partb.circuit.CircuitDefinition;
 import com.goeum.bonusglass.partb.circuit.ComponentDefinition;
-import com.goeum.bonusglass.partb.circuit.TerminalDefinition;
+import com.goeum.bonusglass.partb.circuit.ComponentDefinition.TerminalDefinition;
 import com.goeum.bonusglass.partb.circuit.TerminalRef;
 import com.goeum.bonusglass.partb.evaluation.CircuitEvaluation;
 import com.goeum.bonusglass.partb.evaluation.CircuitEvaluator;
@@ -13,18 +13,16 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Turns what the camera saw (resistor lead holes, supply rails, jumper wires) into an
- * observed circuit and evaluates it against the reference circuit.
- *
- * A resistor has no polarity, so both ways of naming its leads are evaluated and the one
- * that explains more of the reference circuit is kept. Components the camera cannot see yet
- * (LEDs) are marked unknown rather than missing, so they never count as wrong.
+ * What the camera saw, as an observed circuit evaluated against the reference. Unpolarized parts
+ * try every orientation; parts the camera cannot see are unknown, never wrong.
  */
 public final class VisionObservation {
     public static final class Seen {
         public String[] resistorHoles;            // two hole names, or null
         public String[] ledHoles;                 // two hole names, polarity unknown, or null
-        /** Push button legs: each side's two legs are joined inside the button. */
+        /**
+         * Push button legs: each side's two legs are joined inside the button.
+         */
         public String[] buttonSideA, buttonSideB;
         public String positiveRailHole;           // red supply wire, or null
         public String groundRailHole;             // black supply wire, or null
@@ -34,37 +32,43 @@ public final class VisionObservation {
     public static final class Outcome {
         public final CircuitEvaluation evaluation;
         public final ObservedCircuitGraph observed;
+
         Outcome(CircuitEvaluation evaluation, ObservedCircuitGraph observed) {
             this.evaluation = evaluation;
             this.observed = observed;
         }
     }
 
-    private VisionObservation() {}
+    private VisionObservation() {
+    }
 
     public static Outcome evaluate(CircuitDefinition circuit, BreadboardDefinition board, Seen seen) {
         // Unpolarized or unknown-polarity parts: try every orientation, keep the best fit.
         Outcome best = null;
         for (int flips = 0; flips < 8; flips++) {
-            boolean swapResistor = (flips & 1) != 0, swapLed = (flips & 2) != 0, swapButton = (flips & 4) != 0;
+            boolean swapResistor = (flips & 1) != 0;
+            boolean swapLed = (flips & 2) != 0;
+            boolean swapButton = (flips & 4) != 0;
             if ((swapResistor && seen.resistorHoles == null) || (swapLed && seen.ledHoles == null)
                     || (swapButton && seen.buttonSideA == null)) continue;
             ObservedCircuitGraph observed = build(circuit, board, seen, swapResistor, swapLed, swapButton);
             CircuitEvaluation evaluation = new CircuitEvaluator().evaluate(circuit, observed);
-            if (best == null || better(evaluation, best.evaluation)) best = new Outcome(evaluation, observed);
+            if (best == null || better(evaluation, best.evaluation))
+                best = new Outcome(evaluation, observed);
         }
         return best;
     }
 
     private static boolean better(CircuitEvaluation a, CircuitEvaluation b) {
-        if (a.incorrect.size() != b.incorrect.size()) return a.incorrect.size() < b.incorrect.size();
+        if (a.incorrect.size() != b.incorrect.size())
+            return a.incorrect.size() < b.incorrect.size();
         return a.satisfied.size() > b.satisfied.size();
     }
 
     private static ObservedCircuitGraph build(CircuitDefinition circuit, BreadboardDefinition board,
                                               Seen seen, boolean swapResistor, boolean swapLed,
                                               boolean swapButton) {
-        ManualObservedCircuitEditor editor = new ManualObservedCircuitEditor(board);
+        ObservedCircuitGraph.Builder editor = new ObservedCircuitGraph.Builder(board);
         int resistorCount = countType(circuit, "RESISTOR");
         int ledCount = countType(circuit, "LED");
         int buttonCount = countType(circuit, "PUSH_BUTTON");
@@ -122,7 +126,8 @@ public final class VisionObservation {
             }
         }
         int index = 0;
-        for (String[] jumper : seen.jumpers) editor.addWire("jumper" + (++index), jumper[0], jumper[1]);
+        for (String[] jumper : seen.jumpers)
+            editor.addWire("jumper" + (++index), jumper[0], jumper[1]);
         return editor.build();
     }
 

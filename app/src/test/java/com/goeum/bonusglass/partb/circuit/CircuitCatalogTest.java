@@ -1,9 +1,12 @@
 package com.goeum.bonusglass.partb.circuit;
 
+import com.goeum.bonusglass.partb.observation.ObservedCircuitGraph;
+import com.goeum.bonusglass.partb.circuit.CircuitDefinition.ElectricalConstraint;
+import com.goeum.bonusglass.partb.circuit.CircuitDefinition.ReferenceNet;
+import com.goeum.bonusglass.partb.circuit.ComponentDefinition.TerminalDefinition;
 import com.goeum.bonusglass.partb.board.BreadboardDefinition;
 import com.goeum.bonusglass.partb.evaluation.CircuitEvaluation;
 import com.goeum.bonusglass.partb.evaluation.CircuitEvaluator;
-import com.goeum.bonusglass.partb.observation.ManualObservedCircuitEditor;
 
 import org.junit.Test;
 
@@ -63,7 +66,7 @@ public final class CircuitCatalogTest {
     @Test public void aMissingConnectionLeavesTheOthersDone() {
         CircuitDefinition dino = CircuitCatalog.find("arduino-dino-game");
         BreadboardDefinition board = oneStripPerNet(dino);
-        ManualObservedCircuitEditor editor = new ManualObservedCircuitEditor(board);
+        ObservedCircuitGraph.Builder editor = new ObservedCircuitGraph.Builder(board);
         for (ReferenceNet net : dino.referenceNets) {
             for (TerminalRef terminal : net.terminals) editor.placeTerminal(terminal, net.id);
         }
@@ -78,7 +81,7 @@ public final class CircuitCatalogTest {
     /** Every terminal in the hole of its own net, except two that trade places. */
     private static CircuitEvaluation evaluateWithSwap(String circuitId, TerminalRef a, TerminalRef b) {
         CircuitDefinition circuit = CircuitCatalog.find(circuitId);
-        ManualObservedCircuitEditor editor = new ManualObservedCircuitEditor(oneStripPerNet(circuit));
+        ObservedCircuitGraph.Builder editor = new ObservedCircuitGraph.Builder(oneStripPerNet(circuit));
         for (ReferenceNet net : circuit.referenceNets) {
             for (TerminalRef terminal : net.terminals) {
                 TerminalRef placedAs = terminal.equals(a) ? b : terminal.equals(b) ? a : terminal;
@@ -115,7 +118,7 @@ public final class CircuitCatalogTest {
 
     private static void assertDefinitionCanCompleteInAnyPlacementOrder(CircuitDefinition circuit) {
         BreadboardDefinition.Builder board = BreadboardDefinition.builder(circuit.id + "-test");
-        ManualObservedCircuitEditor[] editor = new ManualObservedCircuitEditor[1];
+        ObservedCircuitGraph.Builder[] editor = new ObservedCircuitGraph.Builder[1];
         int holeIndex = 0;
         for (ReferenceNet net : circuit.referenceNets) {
             for (TerminalRef ignored : net.terminals) {
@@ -123,7 +126,7 @@ public final class CircuitCatalogTest {
             }
         }
         BreadboardDefinition built = board.build();
-        editor[0] = new ManualObservedCircuitEditor(built);
+        editor[0] = new ObservedCircuitGraph.Builder(built);
         holeIndex = 0;
         for (ReferenceNet net : circuit.referenceNets) {
             for (TerminalRef terminal : net.terminals) {

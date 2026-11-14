@@ -48,9 +48,8 @@ public final class VoiceNarrator implements TextToSpeech.OnInitListener {
     private volatile String remoteId;   // the line the cloud voice is fetching or playing
     private volatile LineListener lineListener;
 
-    /** Hears about lines that were spoken to the end (not stopped or failed). */
+    /** Lines spoken to the end (not stopped). Called on any thread. */
     public interface LineListener {
-        /** Any thread. @param key the key the line was spoken with */
         void onLineFinished(String key);
     }
 

@@ -6,8 +6,12 @@ import java.util.List;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
-/** User-facing definition loaded before an assembly session starts. */
+/**
+ * User-facing definition loaded before an assembly session starts.
+ */
 public final class CircuitDefinition {
     public final String id;
     public final String name;
@@ -43,7 +47,9 @@ public final class CircuitDefinition {
         validateConstraints(this.constraints, componentsById);
     }
 
-    /** True when the circuit has at least one component of this type, e.g. "RESISTOR". */
+    /**
+     * True when the circuit has at least one component of this type, e.g. "RESISTOR".
+     */
     public boolean hasComponentType(String type) {
         for (ComponentDefinition component : components) {
             if (component.type.equals(type)) return true;
@@ -51,7 +57,7 @@ public final class CircuitDefinition {
         return false;
     }
 
-        public boolean containsTerminal(TerminalRef terminal) {
+    public boolean containsTerminal(TerminalRef terminal) {
         ComponentDefinition component = componentsById.get(terminal.componentId);
         return component != null && component.hasTerminal(terminal.terminalId);
     }
@@ -117,9 +123,55 @@ public final class CircuitDefinition {
     private static final class SetValidator {
         private final java.util.Set<String> values = new java.util.HashSet<>();
         private final String label;
-        SetValidator(String label) { this.label = label; }
+
+        SetValidator(String label) {
+            this.label = label;
+        }
+
         void add(String value) {
-            if (!values.add(value)) throw new IllegalArgumentException("duplicate " + label + ": " + value);
+            if (!values.add(value))
+                throw new IllegalArgumentException("duplicate " + label + ": " + value);
+        }
+    }
+
+    /**
+     * Logical electrical net; physical hole choice is deliberately absent.
+     */
+    public static final class ReferenceNet {
+        public final String id;
+        public final String label;
+        public final Set<TerminalRef> terminals;
+
+        public ReferenceNet(String id, String label, Set<TerminalRef> terminals) {
+            this.id = TerminalRef.requireText(id, "net id");
+            this.label = TerminalRef.requireText(label, "net label");
+            if (terminals == null || terminals.size() < 2) {
+                throw new IllegalArgumentException("reference net requires at least two terminals");
+            }
+            this.terminals = Collections.unmodifiableSet(new LinkedHashSet<>(terminals));
+        }
+    }
+
+    /**
+     * A sequence-independent electrical condition evaluated against observed connectivity.
+     */
+    public static final class ElectricalConstraint {
+        public enum Type {REQUIRED_SAME_NET, FORBIDDEN_SAME_NET}
+
+        public final String id;
+        public final String description;
+        public final Type type;
+        public final Set<TerminalRef> terminals;
+
+        public ElectricalConstraint(String id, String description, Type type,
+                                    Set<TerminalRef> terminals) {
+            this.id = TerminalRef.requireText(id, "constraint id");
+            this.description = TerminalRef.requireText(description, "constraint description");
+            this.type = type;
+            if (type == null || terminals == null || terminals.size() < 2) {
+                throw new IllegalArgumentException("constraint requires a type and at least two terminals");
+            }
+            this.terminals = Collections.unmodifiableSet(new LinkedHashSet<>(terminals));
         }
     }
 }

@@ -5,12 +5,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Maps camera-frame coordinates (0..1 of the unrotated video frame) to one eye's display
- * coordinates (0..1 of that eye's half of the glasses screen).
- *
- * The board lies on the desk at a roughly constant distance while seated, so one 2D transform
- * per eye registers the overlay with the real board. It is fitted from pairs collected by
- * asking the wearer to place a displayed cross over the middle of the board.
+ * Camera frame (0..1) to one eye's display (0..1). The seated board stays at about one distance,
+ * so one 2D transform per eye, fitted from crosses the wearer places on the board, is enough.
  */
 public final class DisplayCalibration {
     public static final int MIN_POINTS = 4;
@@ -22,9 +18,7 @@ public final class DisplayCalibration {
     }
 
     /**
-     * Like {@link #fit(List, List)}, for coordinates normalized to frames that are not square:
-     * aspect = width / height of the camera frame and of one eye's display area. The fit runs
-     * in proportional units so a rotation does not get squashed.
+     * For non-square frames (aspect = width / height), so a rotation is not squashed.
      */
     public static DisplayCalibration fit(List<float[]> cameraPoints, List<float[]> displayPoints,
                                          float cameraAspect, float displayAspect) {
@@ -42,11 +36,8 @@ public final class DisplayCalibration {
     }
 
     /**
-     * Least-squares similarity transform (uniform scale, rotation, translation, optionally a
-     * mirror) from camera points to display points. The camera and the eye are both fixed to
-     * the glasses, so this is all the registration needs; a full homography fitted to a few
-     * hand-aligned points bends wildly away from them. Returns null for fewer than four pairs
-     * or points that do not spread out.
+     * Least-squares similarity (scale, rotation, translation, maybe a mirror); a homography from a
+     * few hand-placed points bends wildly. Null for fewer than four pairs or points too close.
      */
     public static DisplayCalibration fit(List<float[]> cameraPoints, List<float[]> displayPoints) {
         int n = cameraPoints.size();
@@ -63,7 +54,10 @@ public final class DisplayCalibration {
             double x = cameraPoints.get(i)[0] - cx, y = cameraPoints.get(i)[1] - cy;
             double u = displayPoints.get(i)[0] - dx, v = displayPoints.get(i)[1] - dy;
             spread += x * x + y * y;
-            sxx += x * u; sxy += x * v; syx += y * u; syy += y * v;
+            sxx += x * u;
+            sxy += x * v;
+            syx += y * u;
+            syy += y * v;
         }
         if (spread < 1e-8 || isCollinear(cameraPoints, cx, cy)) return null;
 
@@ -94,14 +88,18 @@ public final class DisplayCalibration {
         double xx = 0, xy = 0, yy = 0;
         for (float[] p : points) {
             double x = p[0] - cx, y = p[1] - cy;
-            xx += x * x; xy += x * y; yy += y * y;
+            xx += x * x;
+            xy += x * y;
+            yy += y * y;
         }
         double trace = xx + yy, det = xx * yy - xy * xy;
         double smallest = trace / 2 - Math.sqrt(Math.max(0, trace * trace / 4 - det));
         return smallest < trace * 1e-3;
     }
 
-    /** Camera point (normalized frame) seen at a display point; the inverse of {@link #map}. */
+    /**
+     * Camera point (normalized frame) seen at a display point; the inverse of {@link #map}.
+     */
     public float[] cameraPoint(float u, float v) {
         double a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5];
         double det = a * e - b * d;
@@ -111,10 +109,10 @@ public final class DisplayCalibration {
     }
 
     /**
-     * The same registration after the camera's digital zoom changed: old frame coordinates are
-     * {@code scale * new + offset} (per axis), so the map is composed with that change.
+     * After a camera zoom change, where old = {@code scale * new + offset} per axis.
      */
-    public DisplayCalibration forNewCameraWindow(double scaleX, double scaleY, double offsetX, double offsetY) {
+    public DisplayCalibration forNewCameraWindow(double scaleX, double scaleY,
+                                                 double offsetX, double offsetY) {
         double[] m = {scaleX, 0, offsetX, 0, scaleY, offsetY, 0, 0, 1};
         double[] out = new double[9];
         for (int r = 0; r < 3; r++)
@@ -124,14 +122,18 @@ public final class DisplayCalibration {
         return new DisplayCalibration(out);
     }
 
-    /** Maps a camera point to display coordinates. */
+    /**
+     * Maps a camera point to display coordinates.
+     */
     public float[] map(float x, float y) {
         double w = h[6] * x + h[7] * y + h[8];
         return new float[]{(float) ((h[0] * x + h[1] * y + h[2]) / w),
                 (float) ((h[3] * x + h[4] * y + h[5]) / w)};
     }
 
-    /** Maps x0,y0,x1,y1,... camera points to display coordinates. */
+    /**
+     * Maps x0,y0,x1,y1,... camera points to display coordinates.
+     */
     public float[] mapAll(float[] points) {
         float[] mapped = new float[points.length];
         for (int i = 0; i + 1 < points.length; i += 2) {
@@ -142,7 +144,9 @@ public final class DisplayCalibration {
         return mapped;
     }
 
-    /** Root-mean-square display error over the fitted pairs, in display units. */
+    /**
+     * Root-mean-square display error over the fitted pairs, in display units.
+     */
     public double rmsError(List<float[]> cameraPoints, List<float[]> displayPoints) {
         double sum = 0;
         for (int i = 0; i < cameraPoints.size(); i++) {
@@ -176,9 +180,9 @@ public final class DisplayCalibration {
     }
 
 
-
-
-    /** Calibration targets shown to the wearer, spread over the eye's display. */
+    /**
+     * Calibration targets shown to the wearer, spread over the eye's display.
+     */
     public static List<float[]> targets() {
         List<float[]> targets = new ArrayList<>();
         targets.add(new float[]{.5f, .5f});

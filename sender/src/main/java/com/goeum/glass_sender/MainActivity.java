@@ -59,7 +59,6 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private AlignmentOverlayView rightAlignment;
     private static final String DISPLAY_PREFS = "display_mode";
     private AgentGuidanceServer agentGuidanceServer;
-    // Spoken answers through the glasses' own mic, near the wearer's mouth (see GlassesMic).
     private final GlassesMic glassesMic = new GlassesMic();
     private final java.util.concurrent.BlockingQueue<byte[]> tapAnswers =
             new java.util.concurrent.ArrayBlockingQueue<>(1);
@@ -138,7 +137,6 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                 agentGuidanceServer.setDisplayControl(this::handleDisplayCommand);
                 agentGuidanceServer.setAudioControl(new AgentGuidanceServer.AudioControl() {
                     @Override public byte[] listenNow() {
-                        // Right after a question: the answer must start within 3 s.
                         return recordWithNote(3000, 800, 8000);
                     }
                     @Override public byte[] awaitTapAnswer(long timeoutMs) {
@@ -816,10 +814,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
-    /**
-     * The wearer taps the temple to answer or ask. Which events the touchpad sends is not known
-     * yet, so key presses and short touches both count, and every one is logged.
-     */
+    // Tap to talk. The X3 touchpad's events are unknown yet, so keys and short touches both count.
     @Override public boolean onKeyUp(int keyCode, android.view.KeyEvent event) {
         Log.i("GlassInput", "key up " + android.view.KeyEvent.keyCodeToString(keyCode)
                 + " source " + event.getSource());
@@ -860,7 +855,6 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private void onTapToTalk() {
         if (micBusy.get()) return;
         new Thread(() -> {
-            // A deliberate tap: give a little longer to start speaking, and allow a full question.
             byte[] wav = recordWithNote(4000, 900, 10000);
             if (wav == null) return;
             tapAnswers.clear();
@@ -868,7 +862,6 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         }, "tap-to-talk").start();
     }
 
-    /** Records with "Listening…" shown under the assistant's message. Any thread. */
     private byte[] recordWithNote(long onsetMs, long endSilenceMs, long maxSpeechMs) {
         if (!micBusy.compareAndSet(false, true)) return null;
         try {

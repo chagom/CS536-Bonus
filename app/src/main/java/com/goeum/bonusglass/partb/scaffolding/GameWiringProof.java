@@ -4,20 +4,17 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * Which game circuit connections the Arduino itself has shown to work. These wires leave the
- * board, so the camera cannot confirm them; a display that answers and buttons that arrive on
- * the right pins can.
+ * Game connections proven working: by the Arduino (the display answers, buttons arrive on the
+ * right pins) or by a lit screen.
  */
 public final class GameWiringProof {
-    private GameWiringProof() { }
+    private GameWiringProof() {
+    }
 
-    /** Shown for a connection the lit display proves; it counts as done. */
     public static final String SCREEN_DONE = "DONE (screen on)";
 
     /**
-     * An SSD1306 only lights once the Arduino has set it up over I2C, so a lit display seen by
-     * the camera proves its power, SDA and SCL wires without an Arduino report. Its ground is
-     * shared with the buttons, so it stays with the Arduino's button check.
+     * A lit SSD1306 proves power, SDA and SCL. Ground is shared with the buttons, so not it.
      */
     public static Set<String> screenNets(boolean screenLit) {
         Set<String> nets = new HashSet<>();
@@ -46,10 +43,9 @@ public final class GameWiringProof {
     }
 
     /**
-     * One connection's line in the Connections panel. The Arduino's electrical proof wins;
-     * otherwise the assistant's judgment from the photo is shown as such, then the camera's.
+     * A connection's state: Arduino proof, then a lit screen, then the assistant's judgment, then the camera.
      *
-     * @param camera the camera pipeline's state, "DONE", "NOT YET" or "UNKNOWN"
+     * @param camera "DONE", "NOT YET" or "UNKNOWN"
      */
     public static String state(String netId, Set<String> proven, Set<String> screenProven,
                                Set<String> seenByAi, Set<String> wrongByAi, String camera) {

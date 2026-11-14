@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -18,7 +17,6 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.util.Log;
 import android.view.PixelCopy;
-import android.view.SurfaceView;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -51,19 +49,14 @@ import com.goeum.bonusglass.partb.transport.GlassesDisplayClient;
 import com.goeum.bonusglass.partb.circuit.CircuitCatalog;
 import com.goeum.bonusglass.partb.circuit.CircuitDefinition;
 import com.goeum.bonusglass.partb.circuit.ComponentDefinition;
-import com.goeum.bonusglass.partb.circuit.ReferenceNet;
-import com.goeum.bonusglass.partb.circuit.TerminalDefinition;
+import com.goeum.bonusglass.partb.circuit.CircuitDefinition.ReferenceNet;
+import com.goeum.bonusglass.partb.circuit.ComponentDefinition.TerminalDefinition;
 import com.goeum.bonusglass.partb.circuit.TerminalRef;
-import com.goeum.bonusglass.partb.model.BoardRegion;
+import com.goeum.bonusglass.partb.model.BoardTrackingResult.BoardRegion;
 import com.goeum.bonusglass.partb.model.BoardTrackingResult;
-import com.goeum.bonusglass.partb.model.GuidanceDecision;
-import com.goeum.bonusglass.partb.model.WireDetectionResult;
 import com.goeum.bonusglass.partb.model.ResistorDetectionResult;
 import com.goeum.bonusglass.partb.session.AssemblySessionConfig;
-import com.goeum.bonusglass.partb.transport.GuidanceTransport;
-import com.goeum.bonusglass.partb.transport.HttpGuidanceTransport;
 import com.goeum.bonusglass.partb.vision.PlanarBreadboardTracker;
-import com.goeum.bonusglass.partb.vision.WireEndpointDetector;
 import com.goeum.bonusglass.partb.vision.ResistorLeadDetector;
 import com.goeum.bonusglass.partb.board.BreadboardLattice;
 import com.goeum.bonusglass.partb.board.FootprintSelector;
@@ -71,6 +64,7 @@ import com.goeum.bonusglass.partb.observation.SightingMemory;
 import com.goeum.bonusglass.partb.observation.VisionObservation;
 import com.goeum.bonusglass.partb.vision.PowerLeadDetector;
 import com.goeum.bonusglass.partb.vision.JumperWireDetector;
+import com.goeum.bonusglass.partb.vision.OledScreenDetector;
 import com.goeum.bonusglass.partb.vision.PartBodyDetector;
 import com.goeum.bonusglass.ui.VoiceNarrator;
 
@@ -109,7 +103,6 @@ public class MainActivity extends AppCompatActivity {
     private volatile BoardTrackingResult latestTrackingResult;
     private VoiceNarrator narrator;
     private Button voiceMuteButton;
-    private volatile GuidanceTransport guidanceTransport;
     private volatile BoardTrackingResult.State narratedTrackingState;
     private BoardTrackingResult.State pendingTrackingState;
     private long pendingTrackingSinceMs;
@@ -120,7 +113,7 @@ public class MainActivity extends AppCompatActivity {
     private Button assistantMicButton;
     private TextView detectedPartsList;
     private Button demoModeButton;
-    private final WireEndpointDetector wireDetector = new WireEndpointDetector();
+    private volatile boolean emptyBoardCaptured;   // this session
     private final ResistorLeadDetector resistorDetector = new ResistorLeadDetector();
     // Hole names (A-J, 1..30) follow the wearer's view; the board may lie either way round.
     private static final int BOARD_COLUMNS = 30;
@@ -162,18 +155,15 @@ public class MainActivity extends AppCompatActivity {
     private volatile long lastHandsActiveMs = -1;
     private volatile int reportedHintLevel;
     private boolean voiceListening;
-    // A spoken question the learner may answer: the mic opens by itself once it has been heard.
-    private volatile String awaitingAnswerKey;
-    private boolean listeningForAnswer;      // the open mic is for an answer, not a tapped question
+    private volatile String awaitingAnswerKey;   // question line that opens the mic when finished
+    private boolean listeningForAnswer;
     private CharSequence lineBeforeListening;
-    private boolean speechBegan;             // the phone mic heard the start of an answer
-    // The glasses' own mic: tap the temple to talk, and (in "auto") answers after a question.
+    private boolean speechBegan;
     private volatile com.goeum.bonusglass.agent.GlassesVoice glassesVoice;
     private Button answerModeButton;
     private static final String ANSWER_PREFS = "answers";
     private static final String ANSWER_AUTO = "auto";
-    /** An answer must start this soon after the question, or it is someone else talking. */
-    private static final long ANSWER_ONSET_MS = 3000L;
+    private static final long ANSWER_ONSET_MS = 3000L;   // later speech is the room
     /** Hands counted as on the board for this long after the last busy sample. */
     private static final long HANDS_RECENT_MS = 3000L;
     private static final int BUSY_SAMPLES_FOR_WORK = 3;
@@ -188,8 +178,11 @@ public class MainActivity extends AppCompatActivity {
     private int busySamples;
     /** The screen state the assistant last heard about, to report changes once. */
     private com.goeum.bonusglass.partb.vision.OledScreenDetector.State reportedOled;
-    // The camera saw the display lit (and not dark since): its power, SDA and SCL wires work.
-    private volatile boolean screenLitSeen;
+    private volatile boolean screenLitSeen;   // lit since last seen dark
+    private OledScreenDetector.State screenNow;   // for the parts list, power or not
+    private int litSamples;
+    // Glare on a hand or wire can read lit for a frame or two; a real screen stays lit.
+    private static final int LIT_SAMPLES_TO_TRUST = 6;
     private volatile com.goeum.bonusglass.partb.vision.OledScreenDetector.State latestOled =
             com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN;
     private volatile PartBodyDetector.Result latestParts;
@@ -227,9 +220,7 @@ public class MainActivity extends AppCompatActivity {
             BreadboardLattice.definition(BOARD_COLUMNS);
     private Button boardOrientationButton;
     private final AtomicBoolean baselineCaptureRequested = new AtomicBoolean();
-    private volatile WireDetectionResult latestWireDetection;
     private volatile ResistorDetectionResult latestResistorDetection;
-    private String lastNarratedWire = "";
     private volatile H264Decoder h264Decoder;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean trackingFramePending = new AtomicBoolean();
@@ -454,11 +445,9 @@ public class MainActivity extends AppCompatActivity {
             }, 4000);
         });
         resetWireDetectionButton.setOnClickListener(view -> {
-            wireDetector.reset();
+            emptyBoardCaptured = false;
             resistorDetector.reset();
-            latestWireDetection = null;
             latestResistorDetection = null;
-            lastNarratedWire = "";
             forgetSightings();
             // Reset starts a new round: parts may be announced again, and the assistant's ticks
             // go too. Nothing else clears them, so a checked item stays checked.
@@ -466,7 +455,6 @@ public class MainActivity extends AppCompatActivity {
             aiChecked.clear();
             aiSeenNets = java.util.Collections.emptySet();
             aiWrongNets = java.util.Collections.emptySet();
-            boardTrackingOverlay.setWireDetection(null);
             boardTrackingOverlay.setResistorDetection(null);
             showUnobservedCircuit(activeCircuit);
             assistantMessage.setText("Assistant · Empty-board baseline cleared.");
@@ -508,15 +496,9 @@ public class MainActivity extends AppCompatActivity {
         com.goeum.bonusglass.agent.GlassesVoice voice =
                 new com.goeum.bonusglass.agent.GlassesVoice(url.getHost(), SNAPSHOT_PORT);
         glassesVoice = voice;
-        startTapToTalkLoop(voice, connectionId);   // disconnect() above already moved to this id
+        startTapToTalkLoop(voice, connectionId);
         sentGlassesPartsList = null;   // a new connection has shown nothing yet
         if (eyeCalibrations[0] != null) glassesDisplay.setSeeThrough(true);
-        try {
-            guidanceTransport = new HttpGuidanceTransport(url);
-        } catch (Exception error) {
-            guidanceTransport = null;
-            Log.w("AgentGuidance", "Unable to configure glasses guidance", error);
-        }
 
         final int session = connectionId;
         status.setText("Connecting...");
@@ -821,7 +803,6 @@ public class MainActivity extends AppCompatActivity {
         glassesVoice = null;
         latestStreamFps = 0;
         streamMetrics.reset();
-        guidanceTransport = null;
         stopBoardTracking();
 
         HttpURLConnection old = connection;
@@ -879,7 +860,6 @@ public class MainActivity extends AppCompatActivity {
                         lastFrameAtMs = SystemClock.elapsedRealtime();
                         BoardTrackingResult result = boardTracker.analyze(sample);
                         boolean baselineCaptured = false;
-                        WireDetectionResult wireResult = null;
                         ResistorDetectionResult resistorResult = null;
                         long stageStart = SystemClock.elapsedRealtime();
                         long[] stages = new long[6];
@@ -908,7 +888,10 @@ public class MainActivity extends AppCompatActivity {
                                 && baselineCaptureRequested.getAndSet(false)) {
                             // Only frames with a fitted hole grid can be used; until then the
                             // request stays pending and the next good frame takes the photo.
-                            baselineCaptured = wireDetector.captureBaseline(sample, result);
+                            if (result.boardCorners != null) {
+                                emptyBoardCaptured = true;
+                                baselineCaptured = true;
+                            }
                             boolean resistorBaseline = resistorDetector.captureBaseline(sample, lattice)
                                     && resistorDetector.saveBaseline(getFilesDir());
                             Log.i("ResistorDetector", "Empty-board baseline "
@@ -920,10 +903,6 @@ public class MainActivity extends AppCompatActivity {
                                 assistantMessage.setText("Assistant · " + message);
                                 narrator.speak("baseline-" + System.nanoTime(), message, true);
                             });
-                        } else if (result.hasReliablePose() && wireDetector.hasBaseline()) {
-                            // The older baseline wire detector named holes by detection order
-                            // ("H2xx"); JumperWireDetector replaces it, so it no longer runs.
-                            wireResult = null;
                         }
                         if (result.hasReliablePose()) {
                             java.util.Set<String> jumperEnds = new java.util.HashSet<>();
@@ -959,10 +938,7 @@ public class MainActivity extends AppCompatActivity {
                                 taken.add(knownResistor.terminalA);
                                 taken.add(knownResistor.terminalB);
                             }
-                            double[][] holeChanges = resistorDetector.holeChangeMap(sample, lattice);
-                            if (holeChanges != null) logTopChanges(holeChanges);
-                            PartBodyDetector.Result parts = partDetector.detect(sample, lattice, taken,
-                                    holeChanges);
+                            PartBodyDetector.Result parts = partDetector.detect(sample, lattice, taken);
                             latestParts = parts;
                             if (circuitHasOled) {
                                 com.goeum.bonusglass.partb.vision.OledScreenDetector.Result oled =
@@ -982,11 +958,10 @@ public class MainActivity extends AppCompatActivity {
                                     + parts.led.holeB) + ", button " + describeButtons(parts.buttons) + " | " + parts.detail);
                         }
                         if (!result.hasReliablePose()) clearStaleHint(SystemClock.elapsedRealtime());
-                        handleScanTriggers(sample, result, wireResult);
+                        handleScanTriggers(sample, result);
                         updateGlassesOverlay(result);
                         dumpTrackingFrameIfRequested(sample, result);
                         final boolean capturedForUi = baselineCaptured;
-                        final WireDetectionResult wireForUi = wireResult;
                         final ResistorDetectionResult resistorForUi = resistorResult;
                         Log.i("BoardTracker", result.state + " confidence="
                                 + String.format(java.util.Locale.US, "%.2f", result.confidence)
@@ -999,14 +974,10 @@ public class MainActivity extends AppCompatActivity {
                                 boardTrackingOverlay.setLandmarks(landmarks(lattice), LANDMARK_HOLES);
                                 updateAssistantForTracking(result);
                                 if (capturedForUi) {
-                                    latestWireDetection = null;
-                                    boardTrackingOverlay.setWireDetection(null);
                                     assistantMessage.setText("Assistant · Empty board captured. "
                                             + "Insert one colored wire.");
                                     narrator.speak("empty-board-captured",
                                             "Empty board captured. Insert one colored wire.");
-                                } else if (wireForUi != null) {
-                                    updateObservedWire(wireForUi);
                                 }
                                 if (resistorForUi != null) {
                                     updateObservedResistor(resistorForUi);
@@ -1061,29 +1032,11 @@ public class MainActivity extends AppCompatActivity {
                 ? "Progress · 0 / " + circuit.referenceNets.size() + "\nConfirmed by Arduino 0 · by the screen 0 · Seen by AI 0"
                 : "Progress · 0 / " + circuit.referenceNets.size());
         StringBuilder graph = new StringBuilder("Current circuit graph\n");
-        for (com.goeum.bonusglass.partb.circuit.ReferenceNet net : circuit.referenceNets) {
+        for (com.goeum.bonusglass.partb.circuit.CircuitDefinition.ReferenceNet net : circuit.referenceNets) {
             graph.append("○ ").append(net.label).append(" · UNKNOWN\n");
         }
         graph.append("Vision has not assigned any wire endpoints to holes yet.");
         circuitGraphSummary.setText(graph.toString());
-        updateDashboard();
-    }
-
-    private void updateObservedWire(WireDetectionResult wire) {
-        latestWireDetection = wire;
-        boardTrackingOverlay.setWireDetection(wire.detected ? wire : null);
-        if (!wire.detected) return;
-        coverageSummary.setText("Coverage · 0% electrically verified · 1 physical wire · "
-                + activeCircuit.requiredConnectionCount + " logical connections unknown");
-        circuitGraphSummary.setText("Observed physical graph\n● " + wire.endpointA + " ↔ "
-                + wire.endpointB + " · confidence "
-                + String.format(Locale.US, "%.2f", wire.confidence)
-                + "\nLogical net assignment remains UNKNOWN until component terminals are calibrated.");
-        String key = wire.endpointA + "-" + wire.endpointB;
-        if (!key.equals(lastNarratedWire)) {
-            lastNarratedWire = key;
-            sendAgentGuidance(2, "Wire " + wire.endpointA + " to " + wire.endpointB);
-        }
         updateDashboard();
     }
 
@@ -1195,11 +1148,11 @@ public class MainActivity extends AppCompatActivity {
                     arduinoReporting ? "" : " · no Arduino connected"));
         }
         List<String> progressWords = new ArrayList<>();
-        for (com.goeum.bonusglass.partb.circuit.ReferenceNet net : activeCircuit.referenceNets) {
+        for (com.goeum.bonusglass.partb.circuit.CircuitDefinition.ReferenceNet net : activeCircuit.referenceNets) {
             String state = "UNKNOWN";
-            for (com.goeum.bonusglass.partb.circuit.ElectricalConstraint c : e.satisfied)
+            for (com.goeum.bonusglass.partb.circuit.CircuitDefinition.ElectricalConstraint c : e.satisfied)
                 if (c.terminals.equals(net.terminals)) state = "DONE";
-            for (com.goeum.bonusglass.partb.circuit.ElectricalConstraint c : e.missing)
+            for (com.goeum.bonusglass.partb.circuit.CircuitDefinition.ElectricalConstraint c : e.missing)
                 if (c.terminals.equals(net.terminals)) state = "NOT YET";
             if (gameCircuit) {
                 state = com.goeum.bonusglass.partb.scaffolding.GameWiringProof.state(
@@ -1284,7 +1237,7 @@ public class MainActivity extends AppCompatActivity {
         List<double[]> points = new ArrayList<>();
         com.goeum.bonusglass.partb.evaluation.CircuitEvaluation e = latestEvaluation;
         if (e != null && !e.incorrect.isEmpty()) {
-            com.goeum.bonusglass.partb.evaluation.IncorrectConnection wrong = e.incorrect.get(0);
+            com.goeum.bonusglass.partb.evaluation.CircuitEvaluation.IncorrectConnection wrong = e.incorrect.get(0);
             problem = "wrong connection " + wrong.referenceNetIds;
             for (com.goeum.bonusglass.partb.circuit.TerminalRef t : wrong.terminals) {
                 addComponentPoints(t.componentId, lattice, points);
@@ -1310,7 +1263,7 @@ public class MainActivity extends AppCompatActivity {
                 && !"arduino-dino-game".equals(activeCircuit.id)
                 && (resistorMemory.current() != null
                 || !jumperMemory.all().isEmpty() || !buttonMemory.all().isEmpty())) {
-            com.goeum.bonusglass.partb.circuit.ElectricalConstraint next = e.missing.get(0);
+            com.goeum.bonusglass.partb.circuit.CircuitDefinition.ElectricalConstraint next = e.missing.get(0);
             problem = "missing connection " + next.id;
             for (com.goeum.bonusglass.partb.circuit.TerminalRef t : next.terminals) {
                 addComponentPoints(t.componentId, lattice, points);
@@ -1473,6 +1426,8 @@ public class MainActivity extends AppCompatActivity {
         reportedHintLevel = 0;
         reportedOled = null;
         screenLitSeen = false;
+        screenNow = null;
+        litSamples = 0;
         if (buttonCheckThread != null) buttonCheckThread.interrupt();
         buttonCheckThread = null;
         buttonCheck.reset();
@@ -1874,21 +1829,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** Debug: the holes that changed most against the empty board. */
-    private static void logTopChanges(double[][] change) {
-        java.util.List<double[]> all = new java.util.ArrayList<>();
-        for (int row = 0; row < change.length; row++)
-            for (int column = 1; column < change[row].length; column++)
-                if (change[row][column] > .15) all.add(new double[]{change[row][column], row, column});
-        all.sort((x, y) -> Double.compare(y[0], x[0]));
-        StringBuilder text = new StringBuilder();
-        for (int i = 0; i < Math.min(16, all.size()); i++) {
-            text.append(BreadboardLattice.name((int) all.get(i)[1], (int) all.get(i)[2]))
-                    .append(String.format(Locale.US, "=%.2f ", all.get(i)[0]));
-        }
-        Log.d("HoleChanges", text.toString());
-    }
-
     private void applyAssistantServer() {
         String url = assistantServer.getText().toString().trim();
         if (url.isEmpty()) url = BuildConfig.AGENT_SERVER_URL;
@@ -1991,8 +1931,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** Runs on the tracking thread for every sample, while the sample bitmap is still valid. */
-    private void handleScanTriggers(Bitmap sample, BoardTrackingResult result,
-                                    WireDetectionResult wireResult) {
+    private void handleScanTriggers(Bitmap sample, BoardTrackingResult result) {
         long now = SystemClock.elapsedRealtime();
         float activity = activityMeter.update(sample, result);
         String trigger = scanTriggers.onSample(result.hasReliablePose(), activity, now);
@@ -2010,7 +1949,7 @@ public class MainActivity extends AppCompatActivity {
         if (level < reportedHintLevel) {
             reportedHintLevel = level;
         } else if (level > reportedHintLevel) {
-            if (level <= com.goeum.bonusglass.partb.scaffolding.HintLines.LAST_FIXED_LEVEL) {
+            if (level <= com.goeum.bonusglass.partb.scaffolding.HintLadder.LAST_FIXED_LEVEL) {
                 speakFixedHint(level);
                 reportedHintLevel = level;
             } else if (agentNow != null && agentNow.canObserve()) {
@@ -2020,12 +1959,18 @@ public class MainActivity extends AppCompatActivity {
         }
         // A screen that turns on or goes dark is worth a look of its own: going dark after
         // wiring is the clearest sign of a swapped SDA/SCL pair or missing power.
-        com.goeum.bonusglass.partb.vision.OledScreenDetector.State oled = screenState();
-        if (oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.LIT) screenLitSeen = true;
-        else if (oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.DARK) screenLitSeen = false;
+        OledScreenDetector.State raw = screenState();
+        if (raw == OledScreenDetector.State.LIT) litSamples++;
+        else if (raw == OledScreenDetector.State.DARK) litSamples = 0;
+        OledScreenDetector.State oled = raw == OledScreenDetector.State.LIT && litSamples < LIT_SAMPLES_TO_TRUST
+                ? OledScreenDetector.State.NOT_SEEN : raw;
+        if (oled != OledScreenDetector.State.NOT_SEEN) {
+            screenNow = oled;
+            screenLitSeen = oled == OledScreenDetector.State.LIT;
+        }
         // Without power a dark screen is what a screen should be.
-        boolean unpoweredDark = oled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.DARK && !arduinoReporting;
-        if (oled != com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN && !unpoweredDark
+        boolean unpoweredDark = oled == OledScreenDetector.State.DARK && !arduinoReporting;
+        if (oled != OledScreenDetector.State.NOT_SEEN && !unpoweredDark
                 && oled != reportedOled) {
             // A screen that is dark when first seen counts too: with swapped wires it never
             // lights at all. Another trigger this sample already carries the screen state.
@@ -2061,7 +2006,7 @@ public class MainActivity extends AppCompatActivity {
         if (trigger == null && requested == null) return;
 
         BoardSnapshot snapshot = captureSnapshot(trigger != null ? trigger : "agent_request",
-                sample, result, wireResult);
+                sample, result);
         if (requested != null) {
             scanTriggers.noteScan(now);
             requested.complete(snapshot);
@@ -2144,16 +2089,16 @@ public class MainActivity extends AppCompatActivity {
     private void speakFixedHint(int level) {
         boolean hasBox = hintBox != null;
         // Power wires ticked only with the assistant's eyes are the first suspect; no new look.
-        String recheck = com.goeum.bonusglass.partb.scaffolding.HintLines.powerRecheck(hintProblem, level,
+        String recheck = com.goeum.bonusglass.partb.scaffolding.HintLadder.powerRecheck(hintProblem, level,
                 aiChecked.contains("plus5v") || aiChecked.contains("gnd"));
         String line = recheck != null ? recheck
-                : com.goeum.bonusglass.partb.scaffolding.HintLines.spoken(hintProblem, level, hasBox);
+                : com.goeum.bonusglass.partb.scaffolding.HintLadder.spoken(hintProblem, level, hasBox);
         if (line == null) return;
         Log.i("Scaffolding", "fixed hint at level " + level + ": " + line);
         String questionNote = com.goeum.bonusglass.ui.QuestionCue.glassesNote(line);
         sendAgentGuidance(level, questionNote != null ? questionNote : recheck != null
-                ? com.goeum.bonusglass.partb.scaffolding.HintLines.POWER_RECHECK_NOTE
-                : com.goeum.bonusglass.partb.scaffolding.HintLines.glassesNote(level, hasBox));
+                ? com.goeum.bonusglass.partb.scaffolding.HintLadder.POWER_RECHECK_NOTE
+                : com.goeum.bonusglass.partb.scaffolding.HintLadder.glassesNote(level, hasBox));
         runOnUiThread(() -> {
             assistantMessage.setText(com.goeum.bonusglass.ui.QuestionCue.phoneLine(line));
             String key = "hint-" + System.nanoTime();
@@ -2173,7 +2118,7 @@ public class MainActivity extends AppCompatActivity {
         return jumpers + "|" + (resistor == null ? "" : resistor.terminalA + "-" + resistor.terminalB)
                 + "|" + (ledMemory.current() != null) + "|" + buttonMemory.all().size()
                 + "|" + PowerLeadDetector.summary(positiveMemory.current(), groundMemory.current())
-                + "|" + reportedOled + "|" + wireDetector.hasBaseline();
+                + "|" + reportedOled + "|" + emptyBoardCaptured;
     }
 
     /** What has been detected, in a corner of the phone video and the glasses view. */
@@ -2184,9 +2129,8 @@ public class MainActivity extends AppCompatActivity {
         if (led) parts.add("LED");
         int buttons = Math.max(buttonMemory.all().size(), button ? 1 : 0);
         if (buttons > 0) parts.add(buttons == 1 ? "Button" : buttons + " buttons");
-        if (reportedOled != null && circuitHasOled) {
-            parts.add(reportedOled == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.LIT
-                    ? "Screen on" : "Screen off");
+        if (screenNow != null && circuitHasOled) {
+            parts.add(screenNow == OledScreenDetector.State.LIT ? "Screen on" : "Screen off");
         }
         if (supply) parts.add("+5V wire");
         if (ground) parts.add("GND wire");
@@ -2230,8 +2174,8 @@ public class MainActivity extends AppCompatActivity {
         return points;
     }
 
-    private BoardSnapshot captureSnapshot(String trigger, Bitmap sample, BoardTrackingResult result,
-                                          WireDetectionResult wireResult) {
+    private BoardSnapshot captureSnapshot(String trigger, Bitmap sample,
+                                          BoardTrackingResult result) {
         boolean tracked = result.hasReliablePose();
         List<String> jumperText = new ArrayList<>();
         for (JumperWireDetector.Jumper j : jumperMemory.all()) {
@@ -2247,7 +2191,7 @@ public class MainActivity extends AppCompatActivity {
                 ? BoardActivityMeter.rectifiedJpeg(sample, result.outlineOrBoard(),
                 AGENT_IMAGE_WIDTH, AGENT_IMAGE_HEIGHT)
                 : BoardActivityMeter.frameJpeg(sample, 1024);
-        return new BoardSnapshot(trigger, tracked, result.confidence, wireDetector.hasBaseline(),
+        return new BoardSnapshot(trigger, tracked, result.confidence, emptyBoardCaptured,
                 partsReport, jpeg, tracked);
     }
 
@@ -2310,7 +2254,7 @@ public class MainActivity extends AppCompatActivity {
                 "Progress · %d / %d connections done · %d incorrect",
                 done, total, progress.incorrect.size()));
         StringBuilder graph = new StringBuilder("Current circuit (assistant's view)\n");
-        for (com.goeum.bonusglass.partb.circuit.ReferenceNet net : activeCircuit.referenceNets) {
+        for (com.goeum.bonusglass.partb.circuit.CircuitDefinition.ReferenceNet net : activeCircuit.referenceNets) {
             String mark = progress.incorrect.contains(net.id) ? "✕"
                     : progress.completed.contains(net.id) ? "●" : "○";
             String state = progress.incorrect.contains(net.id) ? "INCORRECT"
@@ -2369,7 +2313,6 @@ public class MainActivity extends AppCompatActivity {
                 assistantMicButton.setText("Mic");
                 if (forAnswer && (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                         || error == SpeechRecognizer.ERROR_NO_MATCH)) {
-                    // No answer is an answer too: the learner kept working. Say nothing.
                     Log.i("Conversation", "no answer (" + error + ")");
                     assistantMessage.setText(lineBeforeListening);
                     return;
@@ -2403,16 +2346,13 @@ public class MainActivity extends AppCompatActivity {
         speechRecognizer.startListening(speechIntent);
     }
 
-    /** A question opens the mic once it has been spoken; a later line that asks nothing cancels that. */
     private void noteQuestion(String key, String line) {
         awaitingAnswerKey = com.goeum.bonusglass.ui.QuestionCue.question(line) != null ? key : null;
     }
 
-    /** The assistant just asked something: listen for the answer, hands-free. */
     private void listenForAnswer() {
         if (voiceListening || narrator.isMuted()) return;
         if (!answersAuto()) {
-            // In a noisy room the learner taps the glasses to answer; nothing listens by itself.
             com.goeum.bonusglass.agent.GlassesVoice voice = glassesVoice;
             if (voice != null && voice.reachable()) {
                 assistantMessage.setText(assistantMessage.getText() + "\nTap the glasses to answer.");
@@ -2422,7 +2362,6 @@ public class MainActivity extends AppCompatActivity {
         com.goeum.bonusglass.agent.GlassesVoice voice = glassesVoice;
         AssemblyAgent currentAgent = agent;
         if (voice != null && voice.reachable() && currentAgent != null) {
-            // The glasses' mic is by the learner's mouth: far better than the phone's in a crowd.
             Log.i("Conversation", "listening for an answer on the glasses");
             narrator.startListening();
             currentAgent.setLearnerSpeaking(true);
@@ -2449,7 +2388,6 @@ public class MainActivity extends AppCompatActivity {
         lineBeforeListening = assistantMessage.getText();
         Log.i("Conversation", "listening for an answer on the phone");
         startVoiceQuestion();
-        // Speech that starts late is the room, not an answer.
         assistantMessage.postDelayed(() -> {
             if (listeningForAnswer && !speechBegan && speechRecognizer != null) {
                 Log.i("Conversation", "no answer started within " + ANSWER_ONSET_MS + " ms");
@@ -2470,40 +2408,43 @@ public class MainActivity extends AppCompatActivity {
         answerModeButton.setText(answersAuto() ? "Answer: auto" : "Answer: tap");
     }
 
-    /** While connected, a tap on the glasses' temple sends what the learner says next. */
     private void startTapToTalkLoop(com.goeum.bonusglass.agent.GlassesVoice voice, int session) {
         new Thread(() -> {
             int failures = 0;
             while (connectionId == session && glassesVoice == voice) {
+                long asked = SystemClock.elapsedRealtime();
                 byte[] wav = voice.awaitTap();
-                if (wav != null) {
+                AssemblyAgent currentAgent = agent;
+                boolean heard = wav != null && currentAgent != null && handleHeard(currentAgent, wav, true);
+                // The real glasses hold the request open; a quick empty or failed answer means no
+                // glasses (a replay, an old app) or no laptop, so wait before asking again.
+                boolean quick = SystemClock.elapsedRealtime() - asked < 1000;
+                if (heard || !quick) {
                     failures = 0;
-                    AssemblyAgent currentAgent = agent;
-                    if (currentAgent != null) handleHeard(currentAgent, wav, true);
-                } else if (!voice.reachable()) {
-                    // No glasses (a recording replay, or an older glasses app): check now and then.
-                    try {
-                        Thread.sleep(Math.min(30_000L, 2_000L << Math.min(4, failures++)));
-                    } catch (InterruptedException e) {
-                        return;
-                    }
+                    continue;
+                }
+                try {
+                    Thread.sleep(Math.min(30_000L, 2_000L << Math.min(4, failures++)));
+                } catch (InterruptedException e) {
+                    return;
                 }
             }
         }, "tap-to-talk").start();
     }
 
-    /** Background thread: speech from the glasses, to text on the laptop, then to the assistant. */
-    private void handleHeard(AssemblyAgent currentAgent, byte[] wav, boolean deliberate) {
+    /** Background thread: WAV → laptop speech-to-text → filter → assistant. @return false if not transcribed */
+    private boolean handleHeard(AssemblyAgent currentAgent, byte[] wav, boolean deliberate) {
         AssemblyAgent.Heard heard = currentAgent.transcribe(wav);
-        if (heard == null) return;
+        if (heard == null) return false;
         boolean accepted = com.goeum.bonusglass.ui.AnswerFilter.accept(heard.text, heard.confidence, deliberate);
         Log.i("Conversation", (accepted ? "heard " : "ignored ") + "\"" + heard.text + "\" ("
                 + heard.confidence + (deliberate ? ", tapped)" : ")"));
-        if (!accepted) return;
+        if (!accepted) return true;
         runOnUiThread(() -> {
             assistantInput.setText(heard.text);
             answerCircuitQuestion();
         });
+        return true;
     }
 
     private void endVoiceQuestion(boolean asked) {
@@ -2523,11 +2464,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void sendAgentGuidance(int level, String message) {
-        GuidanceTransport transport = guidanceTransport;
-        if (transport == null) return;
-        GuidanceDecision decision = new GuidanceDecision(
-                SystemClock.elapsedRealtime(), System.nanoTime(), level, message, null);
-        new Thread(() -> transport.send(decision), "agent-guidance-send").start();
+        GlassesDisplayClient display = glassesDisplay;
+        if (display != null) display.showGuidance(level, message);
     }
 
     private boolean isDemoOn() {
@@ -2587,13 +2525,6 @@ public class MainActivity extends AppCompatActivity {
             root.put("assistant", assistantMessage == null ? "Waiting for session state."
                     : assistantMessage.getText().toString().replace("Assistant · ", ""));
 
-            WireDetectionResult wire = latestWireDetection;
-            boolean wireDetected = wire != null && wire.detected;
-            root.put("wireDetected", wireDetected);
-            root.put("endpointA", wireDetected ? wire.endpointA : JSONObject.NULL);
-            root.put("endpointB", wireDetected ? wire.endpointB : JSONObject.NULL);
-            root.put("wireConfidence", wireDetected ? wire.confidence : 0);
-
             JSONArray nodes = new JSONArray();
             for (ComponentDefinition component : circuit.components) {
                 for (TerminalDefinition terminal : component.terminals) {
@@ -2643,7 +2574,7 @@ public class MainActivity extends AppCompatActivity {
             speechRecognizer.destroy();
             speechRecognizer = null;
         }
-        wireDetector.reset();
+        emptyBoardCaptured = false;
         resistorDetector.reset();
         AssemblyAgent currentAgent = agent;
         agent = null;

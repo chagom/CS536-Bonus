@@ -7,39 +7,41 @@ import com.goeum.bonusglass.partb.board.BreadboardLattice;
 import org.opencv.android.Utils;
 import org.opencv.core.Core;
 import org.opencv.core.Mat;
+import org.opencv.core.MatOfPoint;
 import org.opencv.core.MatOfPoint2f;
 import org.opencv.core.Point;
 import org.opencv.core.Scalar;
 import org.opencv.core.Size;
 import org.opencv.imgproc.Imgproc;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * Finds jumper wires lying on the board: strongly colored, elongated blobs with both ends on
- * the board (a wire leaving the board is a supply lead, see {@link PowerLeadDetector}). Each
- * end is snapped to the nearest terminal or rail hole. Wires may be bent, so the ends are the
- * two blob points furthest apart.
- *
- * The resistor's blue body is excluded by masking the body area reported by the resistor
- * detector; blue jumpers longer than a resistor are still found.
+ * Jumper wires: colored or black elongated blobs with both ends on the board (leads from off the
+ * board are {@link PowerLeadDetector}'s). Ends are the two farthest blob points, snapped to holes.
  */
 public final class JumperWireDetector {
     public static final class Jumper {
         public final String holeA, holeB;
         public final float[] framePoints;   // A x/y then B x/y, normalized
         public final String color;
+
         Jumper(String holeA, String holeB, float[] framePoints, String color) {
             this.holeA = holeA;
             this.holeB = holeB;
             this.framePoints = framePoints;
             this.color = color;
         }
-        /** Same wire whichever end was found first. */
+
+        /**
+         * Same wire whichever end was found first.
+         */
         public String key() {
             return holeA.compareTo(holeB) < 0 ? holeA + "-" + holeB : holeB + "-" + holeA;
         }
@@ -51,35 +53,28 @@ public final class JumperWireDetector {
 
     private static final int PITCH = 12;
     private static final double MARGIN_COLUMNS = 1.5, MARGIN_ROWS = 5.5;   // rails at -3.9 / 14.9
-    // A wire is confirmed when it appears in CONFIRMATION_FRAMES of the last VOTE_WINDOW frames.
-    private static final int CONFIRMATION_FRAMES = 3;
-    private static final int VOTE_WINDOW = 6;
-    private final java.util.ArrayDeque<java.util.Set<String>> recentFrames = new java.util.ArrayDeque<>();
+    private static final int CONFIRMATION_FRAMES = 3, VOTE_WINDOW = 6;
     private static final int MISSES_BEFORE_CLEAR = 4;
     private static final int MAX_WIRES = 6;
     private static final double MAX_WIRE_GAP_PITCHES = 2.5, MIN_CONTINUATION = .85;
     private static final double RESISTOR_BODY_MAX_PITCHES = 7;
+    private static final double BLACK_OF_BOARD_BRIGHTNESS = .45, MIN_BLACK_WIRE_PITCHES = 3.5;
+    // Rail-to-row black wires are ~3 pitches; shadows and plungers never end in a rail.
+    private static final double MIN_BLACK_RAIL_WIRE_PITCHES = 2.3;
 
     private final Map<String, Jumper> confirmed = new LinkedHashMap<>();
     private final Map<String, Integer> misses = new LinkedHashMap<>();
-    private static final double BLACK_OF_BOARD_BRIGHTNESS = .45, MIN_BLACK_WIRE_PITCHES = 3.5;
-    // A black wire from a supply rail to the nearest row is only about 3 pitches long. One end in
-    // a rail is what a shadow or a button's plunger never has, so such a wire may be shorter.
-    private static final double MIN_BLACK_RAIL_WIRE_PITCHES = 2.3;
-
-    /** Areas of known part bodies, as lattice polygons {column, row, column, row, ...}. */
-    private List<double[]> excludedAreas = new ArrayList<>();
+    private final Map<String, Map<String, Integer>> colorVotes = new LinkedHashMap<>();   // per wire
+    private final ArrayDeque<Set<String>> recentFrames = new ArrayDeque<>();
+    private List<double[]> excludedAreas = new ArrayList<>();   // lattice polygons
+    private String lastDetail = "";
 
     /**
-     * Part bodies found elsewhere (a large button's black base, a display's dark glass and blue
-     * board) look like wires; their areas are left out of the next detections.
+     * Part bodies that look like wires (button bases, the display); skipped from now on.
      */
     public synchronized void setExcludedAreas(List<double[]> areas) {
         excludedAreas = areas == null ? new ArrayList<>() : new ArrayList<>(areas);
     }
-    // Color votes per wire across frames; the reported color is the most frequent one.
-    private final Map<String, Map<String, Integer>> colorVotes = new LinkedHashMap<>();
-    private String lastDetail = "";
 
     public synchronized void reset() {
         confirmed.clear();
@@ -93,22 +88,22 @@ public final class JumperWireDetector {
     }
 
     /**
-     * @param excludedFramePoints frame points to ignore around (e.g. both resistor leads), or null
+     * @param excludedFramePoints the resistor's two leads (its body lies between), or null
      */
     public synchronized List<Jumper> detect(Bitmap frame, BreadboardLattice lattice,
-                                           float[] excludedFramePoints) {
+                                            float[] excludedFramePoints) {
         if (lattice == null) return update(new ArrayList<>());
         Mat canonical = canonical(frame, lattice), hsv = new Mat(), mask = new Mat();
         List<Jumper> seen = new ArrayList<>();
         try {
             Imgproc.cvtColor(canonical, hsv, Imgproc.COLOR_RGB2HSV);
-            // The board is white/beige (low saturation); insulation is strongly colored.
+            // Colored insulation is saturated; the board is not.
             Core.inRange(hsv, new Scalar(0, 110, 70), new Scalar(180, 255, 255), mask);
             if (excludedFramePoints != null) maskOutBody(mask, lattice, excludedFramePoints);
             maskOutAreas(mask, excludedAreas);
             StringBuilder detail = new StringBuilder();
             collectWires(mask, hsv, lattice, null, seen, detail);
-            // Black insulation has no saturation to find; it is much darker than the board.
+            // Black insulation: much darker than the board.
             mask.setTo(new Scalar(0));
             Scalar brightness = Core.mean(hsv);
             Core.inRange(hsv, new Scalar(0, 0, 0),
@@ -125,10 +120,12 @@ public final class JumperWireDetector {
         return update(seen);
     }
 
-    /** @param fixedColor the wire color when the mask already decides it, otherwise null */
+    /**
+     * @param fixedColor the wire color when the mask already decides it, otherwise null
+     */
     private static void collectWires(Mat mask, Mat hsv, BreadboardLattice lattice, String fixedColor,
                                      List<Jumper> seen, StringBuilder detail) {
-        // Opening removes printed rail stripes and lettering; insulation survives.
+        // Opening removes printed stripes and lettering.
         Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN,
                 Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(4, 4)));
         Mat labels = new Mat(), stats = new Mat(), centroids = new Mat();
@@ -141,7 +138,7 @@ public final class JumperWireDetector {
             Jumper jumper = ends(labels, label, hsv, lattice);
             if (jumper == null) continue;
             if (fixedColor != null) {
-                // A dark blob this short is the button's plunger and shadow, not a wire.
+                // Short dark blobs are plungers and shadows.
                 float[] ends = jumper.framePoints;
                 boolean toRail = jumper.holeA.startsWith("R") || jumper.holeB.startsWith("R");
                 if (lattice.pitchDistance(new float[]{ends[0], ends[1]}, new float[]{ends[2], ends[3]})
@@ -157,9 +154,7 @@ public final class JumperWireDetector {
     }
 
     /**
-     * Glare or a part can split one wire into two blobs. Two pieces of one color are the same
-     * wire when they nearly touch and continue each other: their far ends are about as far
-     * apart as the pieces are long together. Parallel wires fail this test.
+     * Joins same-color pieces split by glare: nearly touching, and continuing each other.
      */
     private static void mergeBrokenWires(List<Jumper> wires, BreadboardLattice lattice) {
         for (int i = 0; i < wires.size(); i++) {
@@ -178,9 +173,11 @@ public final class JumperWireDetector {
         double lengthA = pieceLength(a, lattice), lengthB = pieceLength(b, lattice);
         for (int endA = 0; endA < 2; endA++) {
             for (int endB = 0; endB < 2; endB++) {
-                if (lattice.pitchDistance(end(a, endA), end(b, endB)) > MAX_WIRE_GAP_PITCHES) continue;
+                if (lattice.pitchDistance(end(a, endA), end(b, endB)) > MAX_WIRE_GAP_PITCHES)
+                    continue;
                 float[] farA = end(a, 1 - endA), farB = end(b, 1 - endB);
-                if (lattice.pitchDistance(farA, farB) < (lengthA + lengthB) * MIN_CONTINUATION) continue;
+                if (lattice.pitchDistance(farA, farB) < (lengthA + lengthB) * MIN_CONTINUATION)
+                    continue;
                 return new Jumper(endA == 0 ? a.holeB : a.holeA, endB == 0 ? b.holeB : b.holeA,
                         new float[]{farA[0], farA[1], farB[0], farB[1]}, a.color);
             }
@@ -200,12 +197,15 @@ public final class JumperWireDetector {
         for (double[] area : areas) {
             if (area.length < 6) continue;
             Point[] corners = new Point[area.length / 2];
-            for (int i = 0; i < corners.length; i++) corners[i] = toCanonical(area[i * 2], area[i * 2 + 1]);
-            Imgproc.fillConvexPoly(mask, new org.opencv.core.MatOfPoint(corners), new Scalar(0));
+            for (int i = 0; i < corners.length; i++)
+                corners[i] = toCanonical(area[i * 2], area[i * 2 + 1]);
+            Imgproc.fillConvexPoly(mask, new MatOfPoint(corners), new Scalar(0));
         }
     }
 
-    /** Clears a disk around each excluded point (the resistor body sits between its leads). */
+    /**
+     * Clears the band between the resistor's leads.
+     */
     private static void maskOutBody(Mat mask, BreadboardLattice lattice, float[] points) {
         if (points.length < 4) return;
         double[] a = lattice.latticePoint(points[0], points[1]);
@@ -221,7 +221,11 @@ public final class JumperWireDetector {
         for (int y = 0; y < labels.rows(); y++) {
             labels.get(y, 0, row);
             for (int x = 0; x < labels.cols(); x++) {
-                if (row[x] == label) { pixels.add(new int[]{x, y}); cx += x; cy += y; }
+                if (row[x] == label) {
+                    pixels.add(new int[]{x, y});
+                    cx += x;
+                    cy += y;
+                }
             }
         }
         if (pixels.size() < 10) return null;
@@ -230,14 +234,12 @@ public final class JumperWireDetector {
         int[] a = farthest(pixels, cx, cy);
         int[] b = farthest(pixels, a[0], a[1]);
         if (Math.hypot(a[0] - b[0], a[1] - b[1]) < PITCH * 1.8) return null;
-        // Thin and long, not a blob: a wire covers little of its bounding length.
-        double length = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        double length = Math.hypot(a[0] - b[0], a[1] - b[1]);   // thin: little area per length
         if (pixels.size() / length > PITCH * 1.2) return null;
         String holeA = nearestHole(lattice, a), holeB = nearestHole(lattice, b);
         if (holeA == null || holeB == null || holeA.equals(holeB)) return null;
         String color = dominantColor(pixels, hsv);
-        // A short blue blob is the resistor body, not a wire (also when the resistor detector
-        // could not pin down its leads in this frame).
+        // A short blue blob is the resistor body.
         if (color.equals("blue") && length < PITCH * RESISTOR_BODY_MAX_PITCHES) return null;
         float[] fa = framePoint(lattice, a), fb = framePoint(lattice, b);
         return new Jumper(holeA, holeB, new float[]{fa[0], fa[1], fb[0], fb[1]}, color);
@@ -248,12 +250,17 @@ public final class JumperWireDetector {
         double bestDistance = -1;
         for (int[] p : pixels) {
             double d = Math.hypot(p[0] - x, p[1] - y);
-            if (d > bestDistance) { bestDistance = d; best = p; }
+            if (d > bestDistance) {
+                bestDistance = d;
+                best = p;
+            }
         }
         return best;
     }
 
-    /** Terminal or rail hole, whichever is closer to the wire end. */
+    /**
+     * Terminal or rail hole, whichever is closer to the wire end.
+     */
     private static String nearestHole(BreadboardLattice lattice, int[] pixel) {
         float[] f = framePoint(lattice, pixel);
         String terminal = lattice.nearestHole(f[0], f[1]);
@@ -270,7 +277,9 @@ public final class JumperWireDetector {
         return BreadboardLattice.rowPosition(Character.toUpperCase(hole.charAt(0)) - 'A');
     }
 
-    /** Most common color name over the wire's pixels (one pixel's hue flickers). */
+    /**
+     * Most common color name over the wire's pixels (one pixel's hue flickers).
+     */
     private static String dominantColor(List<int[]> pixels, Mat hsv) {
         Map<String, Integer> counts = new LinkedHashMap<>();
         int step = Math.max(1, pixels.size() / 200);
@@ -286,7 +295,10 @@ public final class JumperWireDetector {
         String best = fallback;
         int bestCount = 0;
         for (Map.Entry<String, Integer> e : counts.entrySet()) {
-            if (e.getValue() > bestCount) { bestCount = e.getValue(); best = e.getKey(); }
+            if (e.getValue() > bestCount) {
+                bestCount = e.getValue();
+                best = e.getKey();
+            }
         }
         return best;
     }
@@ -294,14 +306,16 @@ public final class JumperWireDetector {
     private static String colorName(double hue) {
         if (hue < 0) return "colored";
         if (hue < 8 || hue >= 170) return "red";
-        // Yellow insulation under warm indoor light reads around hue 18-24.
-        if (hue < 16) return "orange";
-        if (hue < 35) return "yellow";
+        if (hue < 16)   // yellow under warm light reads 18-24 return "orange";
+            if (hue < 35) return "yellow";
         if (hue < 85) return "green";
         if (hue < 130) return "blue";
         return "purple";
     }
 
+    /**
+     * Confirms wires seen in 3 of 6 frames, keeps them through 3 misses, and votes on color.
+     */
     private List<Jumper> update(List<Jumper> seen) {
         Map<String, Jumper> now = new LinkedHashMap<>();
         for (Jumper j : seen) now.put(j.key(), j);
@@ -311,12 +325,15 @@ public final class JumperWireDetector {
             Map<String, Integer> votes = colorVotes.computeIfAbsent(key, k -> new LinkedHashMap<>());
             votes.merge(entry.getValue().color, 1, Integer::sum);
             entry.setValue(entry.getValue().withColor(majority(votes, entry.getValue().color)));
-            if (confirmed.containsKey(key)) { confirmed.put(key, entry.getValue()); continue; }
+            if (confirmed.containsKey(key)) {
+                confirmed.put(key, entry.getValue());
+                continue;
+            }
             int frames = 1;
-            for (java.util.Set<String> past : recentFrames) if (past.contains(key)) frames++;
+            for (Set<String> past : recentFrames) if (past.contains(key)) frames++;
             if (frames >= CONFIRMATION_FRAMES) confirmed.put(key, entry.getValue());
         }
-        recentFrames.addLast(new java.util.HashSet<>(now.keySet()));
+        recentFrames.addLast(new HashSet<>(now.keySet()));
         while (recentFrames.size() > VOTE_WINDOW - 1) recentFrames.removeFirst();
         for (String key : new ArrayList<>(confirmed.keySet())) {
             if (now.containsKey(key)) continue;
@@ -332,7 +349,7 @@ public final class JumperWireDetector {
         return new ArrayList<>(confirmed.values());
     }
 
-    // ---- canonical image covering the terminal strip and both rails ----
+    // Canonical image of the terminal strip and both rails, PITCH pixels per hole.
 
     private static Point toCanonical(double column, double rowPosition) {
         return new Point((column + MARGIN_COLUMNS) * PITCH, (11 + MARGIN_ROWS - rowPosition) * PITCH);
@@ -347,7 +364,8 @@ public final class JumperWireDetector {
         int columns = lattice.columns;
         double minColumn = -MARGIN_COLUMNS, maxColumn = columns + MARGIN_COLUMNS;
         double minRow = -MARGIN_ROWS, maxRow = 11 + MARGIN_ROWS;
-        double[][] corners = {{minColumn, maxRow}, {maxColumn, maxRow}, {maxColumn, minRow}, {minColumn, minRow}};
+        double[][] corners = {
+                {minColumn, maxRow}, {maxColumn, maxRow}, {maxColumn, minRow}, {minColumn, minRow}};
         Point[] source = new Point[4], target = new Point[4];
         for (int i = 0; i < 4; i++) {
             float[] f = lattice.framePoint(corners[i][0], corners[i][1]);
@@ -362,7 +380,11 @@ public final class JumperWireDetector {
         Imgproc.warpPerspective(rgb, output, transform,
                 new Size((columns + 2 * MARGIN_COLUMNS) * PITCH, (11 + 2 * MARGIN_ROWS) * PITCH),
                 Imgproc.INTER_LINEAR, Core.BORDER_CONSTANT, new Scalar(255, 255, 255));
-        rgba.release(); rgb.release(); src.release(); dst.release(); transform.release();
+        rgba.release();
+        rgb.release();
+        src.release();
+        dst.release();
+        transform.release();
         return output;
     }
 }

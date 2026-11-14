@@ -15,47 +15,46 @@ import urllib.request
 
 # (still name, what to do, what to say, seconds to hold)
 LED_BUTTON_STEPS = [
-    ("empty", "빈 보드", "빈 보드를 보고 계세요.", 10),
-    ("resistor", "저항 I10-G15", "저항을 아이 10, 지 15에 꽂으세요.", 8),
-    ("led", "LED 긴 다리 A26, 짧은 다리 A27", "엘이디 긴 다리를 에이 26, 짧은 다리를 에이 27에 꽂으세요.", 8),
-    ("button", "버튼 E8/F8, E10/F10", "버튼을 이 8, 에프 8, 이 10, 에프 10에 꽂으세요.", 8),
-    ("yellow", "노란 선 C26-F15", "노란 선을 씨 26, 에프 15에 꽂으세요.", 8),
-    ("red-lead", "빨간 전원선 밖에서 RJ1:2", "빨간 전원선을 보드 밖에서, 2번 칸 바로 옆 안쪽 레일 구멍에 꽂으세요.", 8),
-    ("black-lead", "검은 전원선 밖에서 RJ2:2", "검은 전원선을 보드 밖에서, 2번 칸 바로 옆 바깥쪽 레일 구멍에 꽂으세요.", 8),
-    ("red-jumper", "빨간 점퍼 RJ1:5-J8", "빨간 점퍼를 5번 칸 바로 옆 안쪽 레일 구멍과 제이 8에 꽂으세요.", 8),
-    ("black-jumper", "검은 점퍼 RJ2:28-E27", "검은 점퍼를 28번 칸 바로 옆 바깥쪽 레일 구멍과 이 27에 꽂으세요.", 8),
-    ("complete", "완성, 그대로 두기", "완성입니다. 그대로 보고 계세요.", 12),
-    ("removed", "노란 선 빼기", "노란 선을 빼세요.", 25),
-    ("wrong", "노란 선 C26-F20으로 잘못 꽂기", "노란 선을 씨 26, 에프 20에 꽂으세요.", 12),
-    ("fixed", "노란 선 C26-F15로 고치기", "노란 선을 다시 씨 26, 에프 15에 꽂으세요.", 12),
+    ("empty", "Empty board", "Look at the empty board.", 10),
+    ("resistor", "Resistor I10-G15", "Plug the resistor into I10 and G15.", 8),
+    ("led", "LED long leg A26, short leg A27", "Plug the LED's long leg into A26 and the short leg into A27.", 8),
+    ("button", "Button E8/F8, E10/F10", "Plug the button into E8, F8, E10 and F10.", 8),
+    ("yellow", "Yellow wire C26-F15", "Plug the yellow wire into C26 and F15.", 8),
+    ("red-lead", "Red power lead from outside to RJ1:2", "Plug the red power lead, from outside the board, into the inner rail hole next to column 2.", 8),
+    ("black-lead", "Black power lead from outside to RJ2:2", "Plug the black power lead, from outside the board, into the outer rail hole next to column 2.", 8),
+    ("red-jumper", "Red jumper RJ1:5-J8", "Plug the red jumper into the inner rail hole next to column 5 and J8.", 8),
+    ("black-jumper", "Black jumper RJ2:28-E27", "Plug the black jumper into the outer rail hole next to column 28 and E27.", 8),
+    ("complete", "Complete, leave it", "Complete. Keep looking at it.", 12),
+    ("removed", "Remove the yellow wire", "Remove the yellow wire.", 25),
+    ("wrong", "Yellow wire wrongly in C26-F20", "Plug the yellow wire into C26 and F20.", 12),
+    ("fixed", "Fix the yellow wire to C26-F15", "Plug the yellow wire back into C26 and F15.", 12),
 ]
 RUNNER_STEPS = [
-    ("empty", "빈 보드, Arduino는 보드 위쪽(A줄 쪽), USB 뺀 상태", "빈 보드를 보고 계세요. 유에스비는 빼 두세요.", 10),
-    ("oled", "OLED 핀 E14 SDA, E15 SCK, E16 VDD, E17 GND, 화면은 아래쪽", "오엘이디 핀을 이 14부터 17까지 꽂으세요. 에스디에이가 14번, 지엔디가 17번입니다.", 8),
-    ("jump-button", "왼쪽 큰 점프 버튼 D4/G4, D6/G6", "왼쪽에 점프 버튼을 디 4, 지 4, 디 6, 지 6에 꽂으세요.", 8),
-    ("duck-button", "오른쪽 큰 숙이기 버튼 D24/G24, D26/G26", "오른쪽에 숙이기 버튼을 디 24, 지 24, 디 26, 지 26에 꽂으세요.", 8),
-    ("red-lead", "빨간 전원선 Arduino 5V - 위쪽 바깥 + 레일 2 (RA2:2)", "빨간 전원선을 아두이노 5볼트와, 2번 칸 바로 옆 위쪽 바깥 플러스 레일 구멍에 꽂으세요.", 8),
-    ("black-lead", "검은 전원선 Arduino GND - 위쪽 안쪽 - 레일 2 (RA1:2)", "검은 전원선을 아두이노 지엔디와, 2번 칸 바로 옆 위쪽 안쪽 마이너스 레일 구멍에 꽂으세요.", 8),
-    ("oled-gnd", "검은 점퍼 RA1:17 - A17 (OLED GND), 곧게", "검은 점퍼를 에이 17과, 17번 칸 바로 옆 마이너스 레일 구멍에 곧게 꽂으세요.", 8),
-    ("oled-vdd", "빨간 점퍼 RA2:16 - A16 (OLED VDD), 곧게", "빨간 점퍼를 에이 16과, 16번 칸 바로 옆 플러스 레일 구멍에 곧게 꽂으세요.", 8),
-    ("jump-gnd", "검은 점퍼 RA1:4 - A4, 곧게", "검은 점퍼를 에이 4와, 4번 칸 바로 옆 마이너스 레일 구멍에 곧게 꽂으세요.", 8),
-    ("duck-gnd", "검은 점퍼 RA1:24 - A24", "검은 점퍼를 에이 24와, 24번 칸 바로 옆 마이너스 레일 구멍에 곧게 꽂으세요.", 8),
-    ("scl", "파란 선 A15 - Arduino SCL", "파란 선을 에이 15와 아두이노 에스씨엘에 꽂으세요.", 8),
-    ("sda", "노란 선 A14 - Arduino SDA", "노란 선을 에이 14와 아두이노 에스디에이에 꽂으세요.", 8),
-    ("jump-signal", "흰 선 A6 - Arduino 2번", "흰 선을 에이 6과 아두이노 2번에 꽂으세요.", 8),
-    ("duck-signal", "초록 선 A26 - Arduino 12번", "초록 선을 에이 26과 아두이노 12번에 꽂으세요.", 8),
-    ("complete", "완성, USB 꽂고 화면 켜짐 확인", "유에스비를 꽂고 화면이 켜지는지 보세요.", 12),
-    ("swap-off", "USB 빼고 A14, A15 선을 Arduino 쪽에서 바꿔 꽂기", "유에스비를 빼고 파란 선과 노란 선을 아두이노 쪽에서 바꿔 꽂으세요.", 10),
-    ("swap-on", "USB 꽂기, 화면이 안 켜져야 정상", "유에스비를 꽂으세요. 화면이 안 켜지면 정상입니다.", 12),
-    ("fixed", "USB 빼고 고친 뒤 USB 꽂기", "유에스비를 빼고 선을 고친 다음 다시 꽂으세요.", 12),
+    ("empty", "Empty board, Arduino above the board (row A side), USB unplugged", "Look at the empty board. Keep the USB unplugged.", 10),
+    ("oled", "OLED pins E14 SDA, E15 SCK, E16 VDD, E17 GND, screen facing down", "Plug the OLED pins into E14 to E17. SDA is 14, GND is 17.", 8),
+    ("jump-button", "Large jump button on the left D4/G4, D6/G6", "Plug the jump button on the left into D4, G4, D6 and G6.", 8),
+    ("duck-button", "Large crouch button on the right D24/G24, D26/G26", "Plug the crouch button on the right into D24, G24, D26 and G26.", 8),
+    ("red-lead", "Red power lead Arduino 5V - top outer + rail 2 (RA2:2)", "Plug the red power lead into Arduino 5V and the top outer plus rail hole next to column 2.", 8),
+    ("black-lead", "Black power lead Arduino GND - top inner - rail 2 (RA1:2)", "Plug the black power lead into Arduino GND and the top inner minus rail hole next to column 2.", 8),
+    ("oled-gnd", "Black jumper RA1:17 - A17 (OLED GND), straight", "Plug a black jumper straight into A17 and the minus rail hole next to column 17.", 8),
+    ("oled-vdd", "Red jumper RA2:16 - A16 (OLED VDD), straight", "Plug a red jumper straight into A16 and the plus rail hole next to column 16.", 8),
+    ("jump-gnd", "Black jumper RA1:4 - A4, straight", "Plug a black jumper straight into A4 and the minus rail hole next to column 4.", 8),
+    ("duck-gnd", "Black jumper RA1:24 - A24", "Plug a black jumper straight into A24 and the minus rail hole next to column 24.", 8),
+    ("scl", "Blue wire A15 - Arduino SCL", "Plug the blue wire into A15 and Arduino SCL.", 8),
+    ("sda", "Yellow wire A14 - Arduino SDA", "Plug the yellow wire into A14 and Arduino SDA.", 8),
+    ("jump-signal", "White wire A6 - Arduino pin 2", "Plug the white wire into A6 and Arduino pin 2.", 8),
+    ("duck-signal", "Green wire A26 - Arduino pin 12", "Plug the green wire into A26 and Arduino pin 12.", 8),
+    ("complete", "Complete, plug in USB and check the screen lights", "Plug in the USB and watch the screen light up.", 12),
+    ("swap-off", "Unplug USB, swap the A14 and A15 wires at the Arduino", "Unplug the USB and swap the blue and yellow wires at the Arduino.", 10),
+    ("swap-on", "Plug in USB, the screen should stay dark", "Plug in the USB. The screen should stay dark.", 12),
+    ("fixed", "Unplug USB, fix, plug USB back in", "Unplug the USB, fix the wires, and plug it back in.", 12),
 ]
-# Optional ending for Recording 3: the finished board under motion, distance and occlusion.
 MOTION_STEPS = [
-    ("motion", "고개를 천천히 좌우로", "완성된 보드를 보면서 고개를 천천히 좌우로 움직이세요.", 15),
-    ("near", "가까이서 보기", "보드에 조금 가까이 다가가서 보세요.", 10),
-    ("far", "멀리서 보기", "보드에서 조금 멀어져서 보세요.", 10),
-    ("occluded", "손으로 보드 절반 가리기", "손으로 보드 절반을 가리세요.", 10),
-    ("uncovered", "손 치우고 그대로 보기", "손을 치우고 그대로 보세요.", 10),
+    ("motion", "Turn the head slowly left and right", "Look at the finished board and slowly turn your head left and right.", 15),
+    ("near", "Look from close", "Move a little closer to the board.", 10),
+    ("far", "Look from farther", "Move a little away from the board.", 10),
+    ("occluded", "Cover half the board with a hand", "Cover half the board with your hand.", 10),
+    ("uncovered", "Remove the hand and keep looking", "Take your hand away and keep looking.", 10),
 ]
 PLANS = {"led-button": LED_BUTTON_STEPS, "runner": RUNNER_STEPS}
 HANDS_AWAY_SECONDS = 1
@@ -74,7 +73,7 @@ def main():
     def say(text):
         print("  >", text, flush=True)
         if not args.dry_run:
-            subprocess.run(["say", "-v", "Yuna", text], check=False)
+            subprocess.run(["say", "-v", "Samantha", text], check=False)
 
     def wait(seconds):
         if not args.dry_run:
@@ -86,10 +85,10 @@ def main():
                 continue
             print(f"\n[{number}/{len(steps)}] {label}", flush=True)
             say(spoken)
-            input("  끝나면 Enter > ")
+            input("  Press Enter when done > ")
             placed = time.strftime("%H:%M:%S")
             wait(HANDS_AWAY_SECONDS)
-            say("손 치우세요.")
+            say("Hands away.")
             wait(hold)
             path = f"recordings/{args.name}_still{number:02d}-{still}.jpg"
             saved = "dry run"
@@ -102,11 +101,11 @@ def main():
                     saved = path
                 except OSError as error:
                     saved = f"still failed: {error}"
-                    say("사진을 못 찍었어요.")
+                    say("The photo failed.")
             print(f"  {saved}", flush=True)
             log.write(f"{number}\t{placed}\t{label}\thold {hold}s\t{saved}\n")
             log.flush()
-    say("끝났습니다.")
+    say("All done.")
 
 
 if __name__ == "__main__":

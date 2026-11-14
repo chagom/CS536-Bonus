@@ -1,12 +1,17 @@
 package com.goeum.bonusglass.partb.circuit;
 
+import com.goeum.bonusglass.partb.circuit.CircuitDefinition.ElectricalConstraint;
+import com.goeum.bonusglass.partb.circuit.CircuitDefinition.ReferenceNet;
+import com.goeum.bonusglass.partb.circuit.ComponentDefinition.TerminalDefinition;
+
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashSet;
-import java.util.Set;
 
-/** Single source of truth for circuits shown by the phone setup flow. */
+/**
+ * Single source of truth for circuits shown by the phone setup flow.
+ */
 public final class CircuitCatalog {
     private static final TerminalRef SOURCE_5V = TerminalRef.of("source", "5v");
     private static final TerminalRef SOURCE_GND = TerminalRef.of("source", "gnd");
@@ -25,26 +30,18 @@ public final class CircuitCatalog {
     private static final CircuitDefinition LED_MVP = new CircuitDefinition(
             "led-basic-mvp",
             "Basic LED Circuit",
-            "A small circuit connecting power, a resistor, an LED, and ground. Assemble it in any order.",
+            "A small circuit connecting power, a resistor, an LED, and ground. "
+                    + "Assemble it in any order.",
             "Beginner · Initial MVP",
             "5–10 min",
             Arrays.asList("Small breadboard", "1 LED", "1 resistor",
                     "22 AWG solid-core wire", "Power supply or Arduino"),
             Arrays.asList(
-                    new ComponentDefinition("source", "POWER_SOURCE", "Power source",
-                            Arrays.asList(
-                                    new TerminalDefinition("5v", "5V", TerminalDefinition.Polarity.POSITIVE),
-                                    new TerminalDefinition("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE))),
-                    new ComponentDefinition("resistor", "RESISTOR", "Current-limiting resistor",
-                            Arrays.asList(
-                                    new TerminalDefinition("a", "Terminal A", TerminalDefinition.Polarity.NONE),
-                                    new TerminalDefinition("b", "Terminal B", TerminalDefinition.Polarity.NONE))),
-                    new ComponentDefinition("led", "LED", "LED",
-                            Arrays.asList(
-                                    new TerminalDefinition("anode", "Anode", TerminalDefinition.Polarity.POSITIVE),
-                                    new TerminalDefinition("cathode", "Cathode", TerminalDefinition.Polarity.NEGATIVE)))),
+                    powerSource(),
+                    resistor("resistor", "Current-limiting resistor"),
+                    led("led", "LED")),
             Arrays.asList(POWER, LED_DRIVE, GROUND),
-            Arrays.asList(required(POWER), required(LED_DRIVE), required(GROUND)));
+            requiredAll(POWER, LED_DRIVE, GROUND));
 
     // Push button between the supply and the resistor: 5V -> button -> resistor -> LED -> GND.
     private static final TerminalRef BUTTON_A = TerminalRef.of("button", "a");
@@ -57,31 +54,23 @@ public final class CircuitCatalog {
     private static final CircuitDefinition LED_BUTTON = new CircuitDefinition(
             "led-button",
             "LED with Push Button",
-            "Press the button to light the LED: power, a push button, a resistor, an LED, and ground. Assemble it in any order.",
+            "Press the button to light the LED: power, a push button, a resistor, an LED, "
+                    + "and ground. Assemble it in any order.",
             "Beginner",
             "10–15 min",
             Arrays.asList("Small breadboard", "1 red LED", "1 resistor", "1 push button (4 legs)",
                     "22 AWG solid-core wire", "Red and black supply wires"),
             Arrays.asList(
-                    new ComponentDefinition("source", "POWER_SOURCE", "Power source",
-                            Arrays.asList(
-                                    new TerminalDefinition("5v", "5V", TerminalDefinition.Polarity.POSITIVE),
-                                    new TerminalDefinition("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE))),
-                    new ComponentDefinition("button", "PUSH_BUTTON", "Push button",
-                            Arrays.asList(
-                                    new TerminalDefinition("a", "Side A legs", TerminalDefinition.Polarity.NONE),
-                                    new TerminalDefinition("b", "Side B legs", TerminalDefinition.Polarity.NONE))),
-                    new ComponentDefinition("resistor", "RESISTOR", "Current-limiting resistor",
-                            Arrays.asList(
-                                    new TerminalDefinition("a", "Terminal A", TerminalDefinition.Polarity.NONE),
-                                    new TerminalDefinition("b", "Terminal B", TerminalDefinition.Polarity.NONE))),
-                    new ComponentDefinition("led", "LED", "Red LED",
-                            Arrays.asList(
-                                    new TerminalDefinition("anode", "Anode (long leg)", TerminalDefinition.Polarity.POSITIVE),
-                                    new TerminalDefinition("cathode", "Cathode (short leg)", TerminalDefinition.Polarity.NEGATIVE)))),
+                    powerSource(),
+                    component("button", "PUSH_BUTTON", "Push button",
+                            pin("a", "Side A legs"),
+                            pin("b", "Side B legs")),
+                    resistor("resistor", "Current-limiting resistor"),
+                    component("led", "LED", "Red LED",
+                            plus("anode", "Anode (long leg)"),
+                            minus("cathode", "Cathode (short leg)"))),
             Arrays.asList(BUTTON_POWER, BUTTON_RESISTOR, LED_DRIVE, GROUND),
-            Arrays.asList(required(BUTTON_POWER), required(BUTTON_RESISTOR), required(LED_DRIVE),
-                    required(GROUND)));
+            requiredAll(BUTTON_POWER, BUTTON_RESISTOR, LED_DRIVE, GROUND));
 
     private static final TerminalRef DINO_5V = TerminalRef.of("dino_arduino", "5v");
     private static final TerminalRef DINO_GND = TerminalRef.of("dino_arduino", "gnd");
@@ -113,7 +102,8 @@ public final class CircuitCatalog {
     private static final CircuitDefinition DINO_GAME = new CircuitDefinition(
             "arduino-dino-game",
             "Arduino Dino Game",
-            "Build an OLED Dino game with separate jump and crouch buttons. Connections may be assembled in any order.",
+            "Build an OLED Dino game with separate jump and crouch buttons. "
+                    + "Connections may be assembled in any order.",
             "Intermediate",
             "25–40 min",
             Arrays.asList("Arduino UNO R4 WiFi", "USB Type-C cable", "Breadboard",
@@ -121,23 +111,23 @@ public final class CircuitCatalog {
                     "Several jumper wires", "Arduino IDE with Adafruit SSD1306 and GFX libraries"),
             Arrays.asList(
                     component("dino_arduino", "MICROCONTROLLER", "Arduino UNO R4 WiFi",
-                            terminal("5v", "5V", TerminalDefinition.Polarity.POSITIVE),
-                            terminal("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE),
-                            terminal("d2", "Digital pin 2", TerminalDefinition.Polarity.NONE),
-                            terminal("d12", "Digital pin 12", TerminalDefinition.Polarity.NONE),
-                            terminal("sda", "SDA", TerminalDefinition.Polarity.NONE),
-                            terminal("scl", "SCL", TerminalDefinition.Polarity.NONE)),
+                            plus("5v", "5V"),
+                            minus("gnd", "GND"),
+                            pin("d2", "Digital pin 2"),
+                            pin("d12", "Digital pin 12"),
+                            pin("sda", "SDA"),
+                            pin("scl", "SCL")),
                     component("dino_oled", "OLED_DISPLAY", "I2C OLED display",
-                            terminal("vdd", "VDD", TerminalDefinition.Polarity.POSITIVE),
-                            terminal("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE),
-                            terminal("sda", "SDA", TerminalDefinition.Polarity.NONE),
-                            terminal("scl", "SCK", TerminalDefinition.Polarity.NONE)),
+                            plus("vdd", "VDD"),
+                            minus("gnd", "GND"),
+                            pin("sda", "SDA"),
+                            pin("scl", "SCK")),
                     component("jump_button", "PUSH_BUTTON", "Jump button",
-                            terminal("gnd", "Ground side", TerminalDefinition.Polarity.NONE),
-                            terminal("signal", "Pin 2 side", TerminalDefinition.Polarity.NONE)),
+                            pin("gnd", "Ground side"),
+                            pin("signal", "Pin 2 side")),
                     component("crouch_button", "PUSH_BUTTON", "Crouch button",
-                            terminal("gnd", "Ground side", TerminalDefinition.Polarity.NONE),
-                            terminal("signal", "Pin 12 side", TerminalDefinition.Polarity.NONE))),
+                            pin("gnd", "Ground side"),
+                            pin("signal", "Pin 12 side"))),
             Arrays.asList(DINO_POWER, DINO_GROUND, DINO_SDA_NET, DINO_SCL_NET,
                     DINO_JUMP, DINO_CROUCH),
             requiredAll(DINO_POWER, DINO_GROUND, DINO_SDA_NET, DINO_SCL_NET,
@@ -163,7 +153,8 @@ public final class CircuitCatalog {
             RADAR_D11, ref("ultrasonic", "trig"));
     private static final ReferenceNet RADAR_ECHO = net("radar_echo", "Ultrasonic Echo to pin 10",
             RADAR_D10, ref("ultrasonic", "echo"));
-    private static final ReferenceNet RADAR_SERVO = net("radar_servo_signal", "Servo signal to pin 12",
+    private static final ReferenceNet RADAR_SERVO = net("radar_servo_signal",
+            "Servo signal to pin 12",
             RADAR_D12, ref("radar_servo", "signal"));
     private static final ReferenceNet RADAR_LCD_SDA = net("radar_lcd_sda", "LCD SDA to A4",
             RADAR_A4, ref("radar_lcd", "sda"));
@@ -173,11 +164,13 @@ public final class CircuitCatalog {
             RADAR_D2, ref("radar_buzzer", "positive"));
     private static final ReferenceNet RADAR_RED_DRIVE = net("radar_red_drive", "Red LED to pin 3",
             RADAR_D3, ref("radar_red_led", "anode"));
-    private static final ReferenceNet RADAR_RED_RETURN = net("radar_red_return", "Red LED through resistor",
+    private static final ReferenceNet RADAR_RED_RETURN = net("radar_red_return",
+            "Red LED through resistor",
             ref("radar_red_led", "cathode"), ref("red_resistor", "a"));
     private static final ReferenceNet RADAR_GREEN_DRIVE = net("radar_green_drive", "Green LED to pin 4",
             RADAR_D4, ref("radar_green_led", "anode"));
-    private static final ReferenceNet RADAR_GREEN_RETURN = net("radar_green_return", "Green LED through resistor",
+    private static final ReferenceNet RADAR_GREEN_RETURN = net("radar_green_return",
+            "Green LED through resistor",
             ref("radar_green_led", "cathode"), ref("green_resistor", "a"));
 
     private static final CircuitDefinition ULTRASONIC_RADAR = new CircuitDefinition(
@@ -193,24 +186,37 @@ public final class CircuitCatalog {
                     "Arduino IDE with Servo and LiquidCrystal I2C libraries"),
             Arrays.asList(
                     component("radar_arduino", "MICROCONTROLLER", "Arduino UNO R4",
-                            terminal("5v", "5V", TerminalDefinition.Polarity.POSITIVE), terminal("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE),
-                            terminal("d2", "Digital pin 2", TerminalDefinition.Polarity.NONE), terminal("d3", "Digital pin 3", TerminalDefinition.Polarity.NONE),
-                            terminal("d4", "Digital pin 4", TerminalDefinition.Polarity.NONE), terminal("d10", "Digital pin 10", TerminalDefinition.Polarity.NONE),
-                            terminal("d11", "Digital pin 11", TerminalDefinition.Polarity.NONE), terminal("d12", "Digital pin 12", TerminalDefinition.Polarity.NONE),
-                            terminal("a4", "A4 / SDA", TerminalDefinition.Polarity.NONE), terminal("a5", "A5 / SCL", TerminalDefinition.Polarity.NONE)),
+                            plus("5v", "5V"),
+                            minus("gnd", "GND"),
+                            pin("d2", "Digital pin 2"),
+                            pin("d3", "Digital pin 3"),
+                            pin("d4", "Digital pin 4"),
+                            pin("d10", "Digital pin 10"),
+                            pin("d11", "Digital pin 11"),
+                            pin("d12", "Digital pin 12"),
+                            pin("a4", "A4 / SDA"),
+                            pin("a5", "A5 / SCL")),
                     component("ultrasonic", "ULTRASONIC_SENSOR", "Ultrasonic sensor",
-                            terminal("vcc", "VCC", TerminalDefinition.Polarity.POSITIVE), terminal("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE),
-                            terminal("trig", "Trig", TerminalDefinition.Polarity.NONE), terminal("echo", "Echo", TerminalDefinition.Polarity.NONE)),
+                            plus("vcc", "VCC"),
+                            minus("gnd", "GND"),
+                            pin("trig", "Trig"),
+                            pin("echo", "Echo")),
                     component("radar_servo", "SERVO", "Digital servo",
-                            terminal("vcc", "VCC", TerminalDefinition.Polarity.POSITIVE), terminal("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE),
-                            terminal("signal", "Signal", TerminalDefinition.Polarity.NONE)),
+                            plus("vcc", "VCC"),
+                            minus("gnd", "GND"),
+                            pin("signal", "Signal")),
                     component("radar_lcd", "LCD_1602_I2C", "I2C LCD 1602",
-                            terminal("vcc", "VCC", TerminalDefinition.Polarity.POSITIVE), terminal("gnd", "GND", TerminalDefinition.Polarity.NEGATIVE),
-                            terminal("sda", "SDA", TerminalDefinition.Polarity.NONE), terminal("scl", "SCL", TerminalDefinition.Polarity.NONE)),
+                            plus("vcc", "VCC"),
+                            minus("gnd", "GND"),
+                            pin("sda", "SDA"),
+                            pin("scl", "SCL")),
                     component("radar_buzzer", "PASSIVE_BUZZER", "Passive buzzer",
-                            terminal("positive", "Positive", TerminalDefinition.Polarity.POSITIVE), terminal("negative", "Negative", TerminalDefinition.Polarity.NEGATIVE)),
-                    led("radar_red_led", "Red warning LED"), led("radar_green_led", "Green safe LED"),
-                    resistor("red_resistor", "Red LED 1 kΩ resistor"), resistor("green_resistor", "Green LED 1 kΩ resistor")),
+                            plus("positive", "Positive"),
+                            minus("negative", "Negative")),
+                    led("radar_red_led", "Red warning LED"),
+                    led("radar_green_led", "Green safe LED"),
+                    resistor("red_resistor", "Red LED 1 kΩ resistor"),
+                    resistor("green_resistor", "Green LED 1 kΩ resistor")),
             Arrays.asList(RADAR_POWER, RADAR_GROUND, RADAR_TRIG, RADAR_ECHO, RADAR_SERVO,
                     RADAR_LCD_SDA, RADAR_LCD_SCL, RADAR_BUZZER, RADAR_RED_DRIVE,
                     RADAR_RED_RETURN, RADAR_GREEN_DRIVE, RADAR_GREEN_RETURN),
@@ -221,7 +227,8 @@ public final class CircuitCatalog {
     private static final List<CircuitDefinition> CIRCUITS =
             Collections.unmodifiableList(Arrays.asList(LED_BUTTON, DINO_GAME, ULTRASONIC_RADAR));
 
-    private CircuitCatalog() {}
+    private CircuitCatalog() {
+    }
 
     private static ReferenceNet net(String id, String label, TerminalRef... terminals) {
         return new ReferenceNet(id, label,
@@ -244,9 +251,22 @@ public final class CircuitCatalog {
         return TerminalRef.of(component, terminal);
     }
 
-    private static TerminalDefinition terminal(String id, String label,
-                                               TerminalDefinition.Polarity polarity) {
-        return new TerminalDefinition(id, label, polarity);
+    private static TerminalDefinition plus(String id, String label) {
+        return new TerminalDefinition(id, label, TerminalDefinition.Polarity.POSITIVE);
+    }
+
+    private static TerminalDefinition minus(String id, String label) {
+        return new TerminalDefinition(id, label, TerminalDefinition.Polarity.NEGATIVE);
+    }
+
+    private static TerminalDefinition pin(String id, String label) {
+        return new TerminalDefinition(id, label, TerminalDefinition.Polarity.NONE);
+    }
+
+    private static ComponentDefinition powerSource() {
+        return component("source", "POWER_SOURCE", "Power source",
+                plus("5v", "5V"),
+                minus("gnd", "GND"));
     }
 
     private static ComponentDefinition component(String id, String type, String label,
@@ -256,14 +276,14 @@ public final class CircuitCatalog {
 
     private static ComponentDefinition led(String id, String label) {
         return component(id, "LED", label,
-                terminal("anode", "Anode", TerminalDefinition.Polarity.POSITIVE),
-                terminal("cathode", "Cathode", TerminalDefinition.Polarity.NEGATIVE));
+                plus("anode", "Anode"),
+                minus("cathode", "Cathode"));
     }
 
     private static ComponentDefinition resistor(String id, String label) {
         return component(id, "RESISTOR", label,
-                terminal("a", "Terminal A", TerminalDefinition.Polarity.NONE),
-                terminal("b", "Terminal B", TerminalDefinition.Polarity.NONE));
+                pin("a", "Terminal A"),
+                pin("b", "Terminal B"));
     }
 
     public static List<CircuitDefinition> all() {

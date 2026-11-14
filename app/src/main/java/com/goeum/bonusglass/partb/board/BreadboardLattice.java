@@ -1,32 +1,25 @@
 package com.goeum.bonusglass.partb.board;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Printed-coordinate grid of a breadboard's terminal strip (rows A-J, columns 1..N) fitted to
- * the holes the tracker detected in one video frame. Converts between frame coordinates
- * (normalized 0..1 of the unrotated video frame) and hole names such as "G15", including holes
- * that are hidden under a component.
- *
- * Orientation follows the wearer's view, because the video frame itself is rotated: row A is
- * the terminal row nearest the wearer and column 1 is on the wearer's left. Set
- * {@code turnedAround} when the board lies the other way round.
- *
- * Pure Java so the fit can be unit tested on recorded frames.
+ * The board's printed grid (rows A-J, columns 1..N) fitted to one frame's holes. Converts between
+ * normalized frame points and hole names like "G15". Orientation is the wearer's view: row A
+ * nearest, column 1 on the left ({@code turnedAround} flips it). Plain Java for unit tests.
  */
 public final class BreadboardLattice {
-    /** Row positions of A..J in pitches: A-E, the three-pitch center channel, F-J. */
+    /**
+     * A-E, the three-pitch center channel, F-J.
+     */
     static final double[] ROW_POSITIONS = {0, 1, 2, 3, 4, 7, 8, 9, 10, 11};
     private static final int RECTIFIED_WIDTH = 640, RECTIFIED_HEIGHT = 400;
+    private static final double[] TO_NORMALIZED =
+            {1.0 / RECTIFIED_WIDTH, 0, 0, 0, 1.0 / RECTIFIED_HEIGHT, 0, 0, 0, 1};
     /**
-     * Power rails, two per side, measured on the half-size board: the inner rail lies 2.9
-     * pitches beyond the outer terminal row (A or J), the outer rail 3.9 pitches. Each rail
-     * line is one conductive strip. Names: RA1/RA2 on the row-A side (1 = inner), RJ1/RJ2 on
-     * the row-J side; a rail hole is named by its line and nearest column, e.g. "RJ2:12".
+     * Rails 2.9 (inner, 1) and 3.9 (outer, 2) pitches beyond row A or J. Holes: "RJ2:12".
      */
     public static final String[] RAIL_LINES = {"RA1", "RA2", "RJ1", "RJ2"};
     static final double[] RAIL_POSITIONS = {-2.9, -3.9, 11 + 2.9, 11 + 3.9};
@@ -34,9 +27,13 @@ public final class BreadboardLattice {
     private static final int MIN_COLUMN_HOLES = 3;
 
     public final int columns;
-    /** Why the last fit returned null (debugging aid). */
+    /**
+     * Why the last fit returned null, for the log.
+     */
     public static volatile String lastFailure = "";
-    /** Lattice (column, row position) -> frame. */
+    /**
+     * Lattice (column, row position) -> frame.
+     */
     private final double[] latticeToFrame;
     private final double[] frameToLattice;
 
@@ -46,14 +43,15 @@ public final class BreadboardLattice {
         this.frameToLattice = invert(latticeToFrame);
     }
 
-    /** Frame point (normalized) of lattice coordinates: column 1..N, row position 0..11 pitches. */
+    /**
+     * Frame point (normalized) of lattice coordinates: column 1..N, row position 0..11 pitches.
+     */
     public float[] framePoint(double column, double rowPosition) {
         return apply(latticeToFrame, column, rowPosition);
     }
 
     /**
-     * The same rail hole on the line that carries the given polarity. As printed on the board in
-     * use, + is the inner line on the J side (RJ1) and the outer line on the A side (RA2).
+     * The rail hole on the line of that polarity; on this board + is RJ1 and RA2.
      */
     public static String supplyRailHole(String railHole, boolean positive) {
         boolean jSide = railHole.startsWith("RJ");
@@ -61,12 +59,16 @@ public final class BreadboardLattice {
         return line + railHole.substring(railHole.indexOf(':'));
     }
 
-    /** Row position (pitches from row A) of row index 0..9. */
+    /**
+     * Row position (pitches from row A) of row index 0..9.
+     */
     public static double rowPosition(int rowIndex) {
         return ROW_POSITIONS[rowIndex];
     }
 
-    /** Frame point of a hole such as "G15", or null for a name outside the terminal strip. */
+    /**
+     * Frame point of a hole such as "G15", or null for a name outside the terminal strip.
+     */
     public float[] framePoint(String hole) {
         if (hole == null || hole.length() < 2) return null;
         int row = Character.toUpperCase(hole.charAt(0)) - 'A';
@@ -80,42 +82,47 @@ public final class BreadboardLattice {
         return apply(latticeToFrame, column, ROW_POSITIONS[row]);
     }
 
-    /** Lattice coordinates (column, row position in pitches) of a frame point. */
+    /**
+     * Lattice coordinates (column, row position in pitches) of a frame point.
+     */
     public double[] latticePoint(float x, float y) {
         float[] p = apply(frameToLattice, x, y);
         return new double[]{p[0], p[1]};
     }
 
-    /** Nearest terminal hole to a frame point, e.g. "G15", or null when off the strip. */
+    /**
+     * Nearest terminal hole to a frame point, e.g. "G15", or null when off the strip.
+     */
     public String nearestHole(float x, float y) {
         double[] lattice = latticePoint(x, y);
         int column = (int) Math.round(lattice[0]);
         if (column < 1 || column > columns) return null;
-        int best = -1;
-        double bestGap = Double.MAX_VALUE;
-        for (int i = 0; i < ROW_POSITIONS.length; i++) {
-            double gap = Math.abs(lattice[1] - ROW_POSITIONS[i]);
-            if (gap < bestGap) { bestGap = gap; best = i; }
-        }
-        if (bestGap > .75) return null;
-        return name(best, column);
+        int row = nearestIndex(ROW_POSITIONS, lattice[1]);
+        return Math.abs(lattice[1] - ROW_POSITIONS[row]) > .75 ? null : name(row, column);
     }
 
-    /** Nearest power-rail hole to a frame point, e.g. "RJ2:12", or null when not on a rail. */
+    /**
+     * Nearest power-rail hole to a frame point, e.g. "RJ2:12", or null when not on a rail.
+     */
     public String nearestRailHole(float x, float y) {
         double[] lattice = latticePoint(x, y);
         int column = (int) Math.round(lattice[0]);
         if (column < 1 || column > columns) return null;
-        int best = -1;
-        double bestGap = Double.MAX_VALUE;
-        for (int i = 0; i < RAIL_POSITIONS.length; i++) {
-            double gap = Math.abs(lattice[1] - RAIL_POSITIONS[i]);
-            if (gap < bestGap) { bestGap = gap; best = i; }
-        }
-        return bestGap > .6 ? null : RAIL_LINES[best] + ":" + column;
+        int rail = nearestIndex(RAIL_POSITIONS, lattice[1]);
+        return Math.abs(lattice[1] - RAIL_POSITIONS[rail]) > .6 ? null : RAIL_LINES[rail] + ":" + column;
     }
 
-    /** Row position (pitches from row A) of a rail line, or NaN for an unknown name. */
+    private static int nearestIndex(double[] positions, double value) {
+        int best = 0;
+        for (int i = 1; i < positions.length; i++) {
+            if (Math.abs(value - positions[i]) < Math.abs(value - positions[best])) best = i;
+        }
+        return best;
+    }
+
+    /**
+     * Row position (pitches from row A) of a rail line, or NaN for an unknown name.
+     */
     public static double railPosition(String railLine) {
         for (int i = 0; i < RAIL_LINES.length; i++) {
             if (RAIL_LINES[i].equals(railLine)) return RAIL_POSITIONS[i];
@@ -124,8 +131,7 @@ public final class BreadboardLattice {
     }
 
     /**
-     * Factory connections of a half-size style board: in each column A-E are joined and F-J
-     * are joined, and every rail line is one strip. Rail holes are named per terminal column.
+     * Factory connections: A-E and F-J of each column, and each rail line, are joined.
      */
     public static BreadboardDefinition definition(int columns) {
         BreadboardDefinition.Builder builder = BreadboardDefinition.builder("half-" + columns);
@@ -138,19 +144,14 @@ public final class BreadboardLattice {
         return builder.build();
     }
 
-    // Frame width / height of the unrotated video (1280 x 960); needed to undo the anisotropic
-    // normalized coordinates when recovering the camera's view of the board.
-    private static final double FRAME_ASPECT = 4.0 / 3.0;
-    // Camera focal length in frame heights at the usual zoom of about 2.7. Recovering it from
-    // the grid measured 0.68 on the recording, which made the viewing-angle shift 5x too large:
-    // this board is seen too frontally for that estimate to hold.
+    private static final double FRAME_ASPECT = 4.0 / 3.0;   // 1280 x 960
+    // Focal length in frame heights at zoom ~2.7. Estimating it from the grid gave 0.68 (too
+    // frontal a view to estimate), which made height shifts 5x too large.
     private static final double FOCAL_HEIGHTS = 2.5;
 
     /**
-     * Where on the board a point really stands when something {@code heightPitches} tall is
-     * seen at lattice position (column, rowPosition). Tall parts (LED domes, button bodies)
-     * appear shifted away from their legs when the board is seen at an angle; the camera's
-     * view of the board (rotation, distance) is recovered from the grid's homography, so the shift follows the head's current viewing angle.
+     * Board position under something {@code heightPitches} tall seen at (column, rowPosition):
+     * tall parts look shifted when the board is seen at an angle.
      */
     public double[] baseOf(double column, double rowPosition, double heightPitches) {
         double[] base = {column, rowPosition};
@@ -162,7 +163,9 @@ public final class BreadboardLattice {
         return base;
     }
 
-    /** Debug: recovered focal length (frame heights), board tilt and distance (pitches). */
+    /**
+     * Debug: recovered focal length (frame heights), board tilt and distance (pitches).
+     */
     public String poseSummary() {
         double[] pose = cameraPose();
         if (pose == null) return "no pose";
@@ -172,7 +175,9 @@ public final class BreadboardLattice {
                 pose[12], tilt, norm(new double[]{pose[9], pose[10], pose[11]}));
     }
 
-    /** Apparent lattice displacement of a point raised {@code heightPitches} above (column, row). */
+    /**
+     * Apparent lattice displacement of a point raised {@code heightPitches} above (column, row).
+     */
     double[] heightShift(double column, double rowPosition, double heightPitches) {
         double[] pose = cameraPose();
         if (pose == null) return null;
@@ -180,7 +185,8 @@ public final class BreadboardLattice {
         double f = pose[12];
         double[] point = new double[3];
         for (int k = 0; k < 3; k++) {
-            point[k] = column * pose[k] + rowPosition * pose[3 + k] + heightPitches * pose[6 + k] + pose[9 + k];
+            point[k] = column * pose[k] + rowPosition * pose[3 + k]
+                    + heightPitches * pose[6 + k] + pose[9 + k];
         }
         if (point[2] <= 1e-9) return null;
         // Back to normalized frame coordinates, then onto the board plane.
@@ -191,9 +197,7 @@ public final class BreadboardLattice {
     }
 
     /**
-     * Camera pose from the homography with a known focal length (principal point at the frame
-     * center, square pixels): {r1, r2, r3, t, f} with r3 pointing from the board toward the
-     * camera, in pitch units. Coordinates are frame-height units centered on the frame.
+     * {r1, r2, r3, t, f} from the homography and a fixed focal; r3 points to the camera, in pitches.
      */
     private double[] cameraPose() {
         // G: lattice -> centered frame coordinates (x scaled by the aspect, y in heights).
@@ -204,11 +208,20 @@ public final class BreadboardLattice {
             g[3 + c] = g[3 + c] - .5 * g[6 + c];
         }
         double f = FOCAL_HEIGHTS;
-        double[] h1 = {g[0] / f, g[3] / f, g[6]}, h2 = {g[1] / f, g[4] / f, g[7]}, h3 = {g[2] / f, g[5] / f, g[8]};
+        double[] h1 = {g[0] / f, g[3] / f, g[6]};
+        double[] h2 = {g[1] / f, g[4] / f, g[7]};
+        double[] h3 = {g[2] / f, g[5] / f, g[8]};
         double scale = 2 / (norm(h1) + norm(h2));
         double[] r1 = times(h1, scale), r2 = times(h2, scale), t = times(h3, scale);
-        if (t[2] < 0) { r1 = times(r1, -1); r2 = times(r2, -1); t = times(t, -1); }
-        double[] r3 = {r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2], r1[0] * r2[1] - r1[1] * r2[0]};
+        if (t[2] < 0) {
+            r1 = times(r1, -1);
+            r2 = times(r2, -1);
+            t = times(t, -1);
+        }
+        double[] r3 = {
+                r1[1] * r2[2] - r1[2] * r2[1],
+                r1[2] * r2[0] - r1[0] * r2[2],
+                r1[0] * r2[1] - r1[1] * r2[0]};
         double length = norm(r3);
         r3 = times(r3, 1 / length);
         // "Up" from the board must point toward the camera (the camera sits at the origin).
@@ -227,12 +240,16 @@ public final class BreadboardLattice {
         return new double[]{v[0] * k, v[1] * k, v[2] * k};
     }
 
-    /** For tests: a lattice from a known lattice -> frame homography. */
+    /**
+     * For tests: a lattice from a known lattice -> frame homography.
+     */
     static BreadboardLattice fromHomography(int columns, double[] latticeToFrame) {
         return new BreadboardLattice(columns, latticeToFrame);
     }
 
-    /** Distance between two frame points in hole pitches. */
+    /**
+     * Distance between two frame points in hole pitches.
+     */
     public double pitchDistance(float[] a, float[] b) {
         double[] p = latticePoint(a[0], a[1]), q = latticePoint(b[0], b[1]);
         return Math.hypot(p[0] - q[0], p[1] - q[1]);
@@ -244,6 +261,7 @@ public final class BreadboardLattice {
 
     /**
      * Fits the lattice.
+     *
      * @param holes        detected hole centers x0,y0,x1,y1,... (normalized frame coordinates)
      * @param boardCorners the tracker's quad around the hole grid (normalized frame coordinates)
      * @param columns      terminal columns on this board (30 for a half-size board)
@@ -257,9 +275,7 @@ public final class BreadboardLattice {
     }
 
     /**
-     * Like {@link #fit(float[], float[], int, int, boolean)}, using the previous frame's
-     * lattice to settle which detected column is column 1 when the printed row letters at
-     * the row ends are seen in one frame and missed in the next.
+     * @param previous settles which column is 1 when printed row letters come and go
      */
     public static BreadboardLattice fit(float[] holes, float[] boardCorners, int columns,
                                         int rotation, boolean turnedAround,
@@ -278,11 +294,12 @@ public final class BreadboardLattice {
         }
         double pitch = medianNeighborDistance(uv);
         if (pitch <= 0) return null;
-        // The tracker's quad is a rectangle, not an exact perspective fit, so rows and columns
-        // can lean a little in rectified space. Measure the lean from chains of neighboring
-        // holes and work in de-skewed coordinates, where rows are flat and columns upright.
+        // The tracker's quad is only a rectangle, so rows and columns lean a little; straighten them.
         double uCenter = 0, vCenter = 0;
-        for (double[] p : uv) { uCenter += p[0] / n; vCenter += p[1] / n; }
+        for (double[] p : uv) {
+            uCenter += p[0] / n;
+            vCenter += p[1] / n;
+        }
         double rowSlope = chainSlope(uv, pitch, true);      // dv/du along a row
         double columnSlope = chainSlope(uv, pitch, false);  // du/dv along a column
         for (double[] p : uv) {
@@ -291,9 +308,6 @@ public final class BreadboardLattice {
             p[1] = v - rowSlope * (u - uCenter);
         }
 
-        // Rows: chains of neighboring holes along the row direction, so a row stays one row
-        // even where perspective makes rows converge; chains at the same height are merged.
-        // Then match the A..J pattern (which also tells terminal rows from rail rows).
         List<double[]> rows = rowChains(uv, pitch, uCenter);   // {center v, count}
         double[] rowFit = fitRowPattern(rows, pitch);
         if (rowFit == null) {
@@ -301,7 +315,8 @@ public final class BreadboardLattice {
             for (double[] row : rows) {
                 groups.append(String.format(Locale.US, " %.1f(%d)", row[0] / pitch, (int) row[1]));
             }
-            lastFailure = String.format(Locale.US, "rows A-J not matched: pitch %.1f px, slopes %.2f/%.2f, row groups at (pitches):%s",
+            lastFailure = String.format(Locale.US,
+                    "rows A-J not matched: pitch %.1f px, slopes %.2f/%.2f, row groups at (pitches):%s",
                     pitch, rowSlope, columnSlope, groups);
             return null;
         }
@@ -330,15 +345,15 @@ public final class BreadboardLattice {
         }
         if (minIndex > maxIndex) return null;
         int[] counts = new int[maxIndex - minIndex + 1];
-        for (double[] p : terminal) counts[(int) Math.round((p[0] - phase) / columnPitch) - minIndex]++;
+        for (double[] p : terminal)
+            counts[(int) Math.round((p[0] - phase) / columnPitch) - minIndex]++;
         int[] run = longestRun(counts);
         int found = run[1] - run[0] + 1;
         if (found < columns) {
             lastFailure = "only " + found + " of " + columns + " columns found";
             return null;
         }
-        // Row letters are printed at both ends of every row and look like faint holes, so the
-        // surplus is split between the two ends.
+        // Printed row letters at both ends look like holes: split the surplus between the ends.
         int extra = found - columns, trimStart = extra / 2;
         if (extra % 2 == 1 && counts[run[0]] < counts[run[1]]) trimStart++;
         if (previous != null && extra > 0) {
@@ -350,36 +365,45 @@ public final class BreadboardLattice {
         double uLast = uFirst + (columns - 1) * columnPitch;
         double vLast = vFirst + ROW_POSITIONS[ROW_POSITIONS.length - 1] * rowPitch;
 
-        // Decide which end is column 1 and which side is row A, in the wearer's view.
-        double[] rectToFrame = multiply(invert(frameToRect), multiply(
-                new double[]{1.0 / RECTIFIED_WIDTH, 0, 0, 0, 1.0 / RECTIFIED_HEIGHT, 0, 0, 0, 1},
-                invert(new double[]{1, -columnSlope, columnSlope * vCenter,
-                        -rowSlope, 1, rowSlope * uCenter, 0, 0, 1})));
-        // rectToFrame now takes de-skewed rectified pixels.
+        // Which end is column 1 and which side is row A, in the wearer's view.
+        double[] skew = deskew(rowSlope, columnSlope, uCenter, vCenter);
+        double[] rectToFrame = deskewedToFrame(frameToRect, skew);
         boolean flipColumns = !increasesTowardWearerRight(rectToFrame, uFirst, uLast,
                 (vFirst + vLast) / 2, rotation, true);
         boolean flipRows = !increasesTowardWearerRight(rectToFrame, vFirst, vLast,
                 (uFirst + uLast) / 2, rotation, false);
-        if (turnedAround) { flipColumns = !flipColumns; flipRows = !flipRows; }
+        if (turnedAround) {
+            flipColumns = !flipColumns;
+            flipRows = !flipRows;
+        }
         double u1 = flipColumns ? uLast : uFirst, uStep = flipColumns ? -columnPitch : columnPitch;
         double vA = flipRows ? vLast : vFirst, vStep = flipRows ? -rowPitch : rowPitch;
 
-        // lattice (c, p) -> de-skewed pixels -> rectified pixels -> normalized rectified -> frame
         double[] latticeToDeskewed = {uStep, 0, u1 - uStep, 0, vStep, vA, 0, 0, 1};
-        // De-skewing was u' = u - cs (v - vc), v' = v - rs (u - uc); undo it.
-        double[] skew = {1, -columnSlope, columnSlope * vCenter,
-                -rowSlope, 1, rowSlope * uCenter, 0, 0, 1};
-        double[] toNormalized = {1.0 / RECTIFIED_WIDTH, 0, 0, 0, 1.0 / RECTIFIED_HEIGHT, 0, 0, 0, 1};
-        double[] latticeToRect = multiply(toNormalized, multiply(invert(skew), latticeToDeskewed));
-        BreadboardLattice initial = new BreadboardLattice(columns, multiply(invert(frameToRect), latticeToRect));
+        BreadboardLattice initial = new BreadboardLattice(columns,
+                multiply(rectToFrame, latticeToDeskewed));
         return refine(initial, holes, columns);
     }
 
     /**
-     * The first fit spaces columns and rows evenly in the rectified board, which drifts toward
-     * the ends when the board is seen in perspective. Each detected hole is matched to its
-     * nearest named hole and a full homography (lattice -> frame) is fitted to those pairs;
-     * a few rounds with a tightening match radius follow the perspective across the board.
+     * Straightening: u' = u - cs (v - vc), v' = v - rs (u - uc).
+     */
+    private static double[] deskew(double rowSlope, double columnSlope, double uCenter, double vCenter) {
+        return new double[]{
+                1, -columnSlope, columnSlope * vCenter,
+                -rowSlope, 1, rowSlope * uCenter,
+                0, 0, 1};
+    }
+
+    /**
+     * Straightened rectified pixels -> normalized frame.
+     */
+    private static double[] deskewedToFrame(double[] frameToRect, double[] skew) {
+        return multiply(invert(frameToRect), multiply(TO_NORMALIZED, invert(skew)));
+    }
+
+    /**
+     * Follows perspective: refits a homography to holes matched to their nearest names, 3 rounds.
      */
     private static BreadboardLattice refine(BreadboardLattice lattice, float[] holes, int columns) {
         double[] radii = {.4, .32, .25};
@@ -389,12 +413,8 @@ public final class BreadboardLattice {
                 double[] at = lattice.latticePoint(holes[i], holes[i + 1]);
                 int column = (int) Math.round(at[0]);
                 if (column < 1 || column > columns) continue;
-                double bestGap = Double.MAX_VALUE, bestRow = 0;
-                for (double position : ROW_POSITIONS) {
-                    double gap = Math.abs(at[1] - position);
-                    if (gap < bestGap) { bestGap = gap; bestRow = position; }
-                }
-                if (Math.hypot(at[0] - column, bestGap) > radius) continue;
+                double bestRow = ROW_POSITIONS[nearestIndex(ROW_POSITIONS, at[1])];
+                if (Math.hypot(at[0] - column, Math.abs(at[1] - bestRow)) > radius) continue;
                 pairs.add(new double[]{column, bestRow, holes[i], holes[i + 1]});
             }
             if (pairs.size() < 40) return lattice;
@@ -405,7 +425,9 @@ public final class BreadboardLattice {
         return lattice;
     }
 
-    /** Least-squares homography (normalized DLT, h33 = 1) from {u, v, x, y} pairs. */
+    /**
+     * Least-squares homography (normalized DLT, h33 = 1) from {u, v, x, y} pairs.
+     */
     private static double[] fitHomography(List<double[]> pairs) {
         int n = pairs.size();
         double[] su = normalizer(pairs, 0), sx = normalizer(pairs, 2);
@@ -436,10 +458,15 @@ public final class BreadboardLattice {
         return h;
     }
 
-    /** {meanX, meanY, scale} so the points have mean distance sqrt(2) from the origin. */
+    /**
+     * {meanX, meanY, scale} so the points have mean distance sqrt(2) from the origin.
+     */
     private static double[] normalizer(List<double[]> pairs, int offset) {
         double mx = 0, my = 0;
-        for (double[] p : pairs) { mx += p[offset]; my += p[offset + 1]; }
+        for (double[] p : pairs) {
+            mx += p[offset];
+            my += p[offset + 1];
+        }
         mx /= pairs.size();
         my /= pairs.size();
         double mean = 0;
@@ -457,9 +484,12 @@ public final class BreadboardLattice {
         }
         for (int col = 0; col < n; col++) {
             int pivot = col;
-            for (int r = col + 1; r < n; r++) if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
+            for (int r = col + 1; r < n; r++)
+                if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
             if (Math.abs(a[pivot][col]) < 1e-12) return null;
-            double[] swap = a[col]; a[col] = a[pivot]; a[pivot] = swap;
+            double[] swap = a[col];
+            a[col] = a[pivot];
+            a[pivot] = swap;
             for (int r = 0; r < n; r++) {
                 if (r == col) continue;
                 double f = a[r][col] / a[col][col];
@@ -472,17 +502,14 @@ public final class BreadboardLattice {
     }
 
     /**
-     * Picks how many detected columns to drop at the start so the strip's two end columns land
-     * where the previous lattice had its end columns (1 and N, in either order).
+     * Columns to drop at the start so the end columns land where the previous lattice had 1 and N.
      */
     private static int closestToPrevious(BreadboardLattice previous, double[] frameToRect,
                                          double rowSlope, double columnSlope, double uCenter,
                                          double vCenter, double runStartU, double columnPitch,
                                          int extra, double vMiddle, int columns, int fallback) {
-        double[] deskewedToFrame = multiply(invert(frameToRect), multiply(
-                new double[]{1.0 / RECTIFIED_WIDTH, 0, 0, 0, 1.0 / RECTIFIED_HEIGHT, 0, 0, 0, 1},
-                invert(new double[]{1, -columnSlope, columnSlope * vCenter,
-                        -rowSlope, 1, rowSlope * uCenter, 0, 0, 1})));
+        double[] skew = deskew(rowSlope, columnSlope, uCenter, vCenter);
+        double[] deskewedToFrame = deskewedToFrame(frameToRect, skew);
         int best = fallback;
         double bestError = Double.MAX_VALUE;
         for (int trim = 0; trim <= extra; trim++) {
@@ -491,16 +518,16 @@ public final class BreadboardLattice {
             double ca = previous.latticePoint(a[0], a[1])[0], cb = previous.latticePoint(b[0], b[1])[0];
             double error = Math.min(Math.abs(ca - 1) + Math.abs(cb - columns),
                     Math.abs(ca - columns) + Math.abs(cb - 1));
-            if (error < bestError) { bestError = error; best = trim; }
+            if (error < bestError) {
+                bestError = error;
+                best = trim;
+            }
         }
-        // Only trust the previous frame when it clearly agrees (the board barely moved).
         return bestError < 1.0 ? best : fallback;
     }
 
     /**
-     * Column axis: true when the direction from {@code first} to {@code last} points to the
-     * wearer's right. Row axis (columnsAxis=false): true when it points away from the wearer,
-     * so that row A ends up nearest the wearer.
+     * Columns: whether first→last points to the wearer's right. Rows: whether it points away.
      */
     private static boolean increasesTowardWearerRight(double[] rectToFrame, double first,
                                                       double last, double across, int rotation,
@@ -512,47 +539,68 @@ public final class BreadboardLattice {
         double[] ua = upright(fa, rotation), ub = upright(fb, rotation);
         double dx = ub[0] - ua[0], dy = ub[1] - ua[1];
         if (columnsAxis) return Math.abs(dx) >= Math.abs(dy) ? dx > 0 : dy < 0;
-        // Away from the wearer is up on the upright view.
         return Math.abs(dy) >= Math.abs(dx) ? dy < 0 : dx > 0;
     }
 
-    /** Frame point in the wearer's upright view (normalized), for a clockwise video rotation. */
+    /**
+     * Frame point in the wearer's upright view (normalized), for a clockwise video rotation.
+     */
     static double[] upright(float[] frame, int rotation) {
         switch (((rotation % 360) + 360) % 360) {
-            case 90: return new double[]{1 - frame[1], frame[0]};
-            case 180: return new double[]{1 - frame[0], 1 - frame[1]};
-            case 270: return new double[]{frame[1], 1 - frame[0]};
-            default: return new double[]{frame[0], frame[1]};
+            case 90:
+                return new double[]{1 - frame[1], frame[0]};
+            case 180:
+                return new double[]{1 - frame[0], 1 - frame[1]};
+            case 270:
+                return new double[]{frame[1], 1 - frame[0]};
+            default:
+                return new double[]{frame[0], frame[1]};
         }
     }
 
     /**
-     * Median slope of chains of neighboring holes: dv/du along rows (rows=true) or du/dv
-     * along columns. Chains link holes within 1.45 pitches whose offset is within 18 degrees
-     * of the axis; only chains of at least five holes count.
+     * Neighbors within 1.45 pitches and 18° of the u axis (alongU) or v axis, joined into chains.
      */
-    private static double chainSlope(double[][] points, double pitch, boolean rows) {
+    private static java.util.Collection<List<double[]>> chains(double[][] points, double pitch,
+                                                               boolean alongU) {
         int n = points.length;
         int[] parent = new int[n];
         for (int i = 0; i < n; i++) parent[i] = i;
         double reach = pitch * 1.45, minAlignment = Math.cos(Math.toRadians(18));
         double[] xs = new double[n], ys = new double[n];
-        for (int i = 0; i < n; i++) { xs[i] = points[i][0]; ys[i] = points[i][1]; }
+        for (int i = 0; i < n; i++) {
+            xs[i] = points[i][0];
+            ys[i] = points[i][1];
+        }
         new NeighborGrid(xs, ys, reach).forEachPairWithin(reach, (i, j, du, dv, length) -> {
-            if (length < 1e-6 || Math.abs(rows ? du : dv) / length < minAlignment) return;
-            parent[find(parent, i)] = find(parent, j);
+            if (length > 1e-6 && Math.abs(alongU ? du : dv) / length >= minAlignment) {
+                parent[find(parent, i)] = find(parent, j);
+            }
         });
         java.util.Map<Integer, List<double[]>> chains = new java.util.HashMap<>();
-        for (int i = 0; i < n; i++) chains.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(points[i]);
+        for (int i = 0; i < n; i++) {
+            chains.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(points[i]);
+        }
+        return chains.values();
+    }
+
+    /**
+     * Median slope of chains of 5+ holes: dv/du along rows, or du/dv along columns.
+     */
+    private static double chainSlope(double[][] points, double pitch, boolean rows) {
         List<Double> slopes = new ArrayList<>();
-        for (List<double[]> chain : chains.values()) {
+        for (List<double[]> chain : chains(points, pitch, rows)) {
             if (chain.size() < 5) continue;
             double mx = 0, my = 0;
-            for (double[] p : chain) { mx += (rows ? p[0] : p[1]) / chain.size(); my += (rows ? p[1] : p[0]) / chain.size(); }
+            for (double[] p : chain) {
+                mx += (rows ? p[0] : p[1]) / chain.size();
+                my += (rows ? p[1] : p[0]) / chain.size();
+            }
             double sxx = 0, sxy = 0;
             for (double[] p : chain) {
                 double x = (rows ? p[0] : p[1]) - mx, y = (rows ? p[1] : p[0]) - my;
-                sxx += x * x; sxy += x * y;
+                sxx += x * x;
+                sxy += x * y;
             }
             if (sxx > 1e-6) slopes.add(sxy / sxx);
         }
@@ -570,32 +618,25 @@ public final class BreadboardLattice {
     }
 
     /**
-     * Row groups {v at uCenter, hole count}: holes linked to neighbors within 1.45 pitches and
-     * 18 degrees of the row direction form chains; each chain's line is evaluated at uCenter,
-     * and chains whose lines meet there within 0.4 pitch are one row.
+     * Rows {v at uCenter, hole count}: row chains (robust to converging rows) evaluated at uCenter;
+     * chains within 0.4 pitch there are one row.
      */
     private static List<double[]> rowChains(double[][] uv, double pitch, double uCenter) {
-        int n = uv.length;
-        int[] parent = new int[n];
-        for (int i = 0; i < n; i++) parent[i] = i;
-        double reach = pitch * 1.45, minAlignment = Math.cos(Math.toRadians(18));
-        double[] xs = new double[n], ys = new double[n];
-        for (int i = 0; i < n; i++) { xs[i] = uv[i][0]; ys[i] = uv[i][1]; }
-        new NeighborGrid(xs, ys, reach).forEachPairWithin(reach, (i, j, du, dv, length) -> {
-            if (length > 1e-6 && Math.abs(du) / length >= minAlignment) parent[find(parent, i)] = find(parent, j);
-        });
-        java.util.Map<Integer, List<double[]>> chains = new java.util.HashMap<>();
-        for (int i = 0; i < n; i++) chains.computeIfAbsent(find(parent, i), k -> new ArrayList<>()).add(uv[i]);
         List<double[]> lines = new ArrayList<>();   // {v at uCenter, count}
-        for (List<double[]> chain : chains.values()) {
+        for (List<double[]> chain : chains(uv, pitch, true)) {
             if (chain.size() < 3) continue;
             double mu = 0, mv = 0;
-            for (double[] p : chain) { mu += p[0] / chain.size(); mv += p[1] / chain.size(); }
+            for (double[] p : chain) {
+                mu += p[0] / chain.size();
+                mv += p[1] / chain.size();
+            }
             double suu = 0, suv = 0;
-            for (double[] p : chain) { suu += (p[0] - mu) * (p[0] - mu); suv += (p[0] - mu) * (p[1] - mv); }
+            for (double[] p : chain) {
+                suu += (p[0] - mu) * (p[0] - mu);
+                suv += (p[0] - mu) * (p[1] - mv);
+            }
             double slope = suu > 1e-6 ? suv / suu : 0;
-            // Short chains carry little slope information; do not extrapolate them far.
-            if (chain.size() < 6) slope = 0;
+            if (chain.size() < 6) slope = 0;   // too short to extrapolate
             lines.add(new double[]{mv + slope * (uCenter - mu), chain.size()});
         }
         lines.sort((x, y) -> Double.compare(x[0], y[0]));
@@ -614,7 +655,9 @@ public final class BreadboardLattice {
         return kept;
     }
 
-    /** {first row center, row pitch} for the best match of the A..J pattern, or null. */
+    /**
+     * {first row center, row pitch} for the best match of the A..J pattern, or null.
+     */
     private static double[] fitRowPattern(List<double[]> rows, double pitch) {
         if (rows.size() < 6) return null;
         int bestMatches = 0;
@@ -631,7 +674,10 @@ public final class BreadboardLattice {
                         double nearest = Double.MAX_VALUE, count = 0;
                         for (double[] row : rows) {
                             double gap = Math.abs(row[0] - target);
-                            if (gap < nearest) { nearest = gap; count = row[1]; }
+                            if (gap < nearest) {
+                                nearest = gap;
+                                count = row[1];
+                            }
                         }
                         if (nearest < scale * .3) {
                             matches++;
@@ -650,7 +696,9 @@ public final class BreadboardLattice {
         return bestMatches >= 7 ? new double[]{bestOffset, bestScale} : null;
     }
 
-    /** Median spacing between neighboring holes along the rows. */
+    /**
+     * Median spacing between neighboring holes along the rows.
+     */
     private static double columnPitch(List<List<Double>> rowUs, double fallback) {
         List<Double> gaps = new ArrayList<>();
         for (List<Double> us : rowUs) {
@@ -677,7 +725,9 @@ public final class BreadboardLattice {
         return phase < 0 ? phase + period : phase;
     }
 
-    /** Longest stretch of columns with enough holes, allowing single-column gaps. */
+    /**
+     * Longest stretch of columns with enough holes, allowing single-column gaps.
+     */
     private static int[] longestRun(int[] counts) {
         int bestStart = 0, bestEnd = -1, start = -1, lastGood = -1;
         for (int i = 0; i <= counts.length; i++) {
@@ -685,7 +735,10 @@ public final class BreadboardLattice {
             if (good) {
                 if (start < 0 || i - lastGood > 2) start = i;
                 lastGood = i;
-                if (lastGood - start > bestEnd - bestStart) { bestStart = start; bestEnd = lastGood; }
+                if (lastGood - start > bestEnd - bestStart) {
+                    bestStart = start;
+                    bestEnd = lastGood;
+                }
             }
         }
         return new int[]{bestStart, bestEnd};
@@ -696,10 +749,11 @@ public final class BreadboardLattice {
         double[] xs = new double[points.length], ys = new double[points.length];
         double minX = Double.MAX_VALUE, maxX = -Double.MAX_VALUE;
         for (int i = 0; i < points.length; i++) {
-            xs[i] = points[i][0]; ys[i] = points[i][1];
-            minX = Math.min(minX, xs[i]); maxX = Math.max(maxX, xs[i]);
+            xs[i] = points[i][0];
+            ys[i] = points[i][1];
+            minX = Math.min(minX, xs[i]);
+            maxX = Math.max(maxX, xs[i]);
         }
-        // Holes are spaced about 1/30 of the board; cells of 1/20 keep neighbors one ring away.
         NeighborGrid grid = new NeighborGrid(xs, ys, Math.max(4, (maxX - minX) / 20));
         List<Double> nearest = new ArrayList<>();
         for (int i = 0; i < points.length; i++) {
@@ -713,7 +767,9 @@ public final class BreadboardLattice {
 
     // ---- 3x3 homographies, row-major ----
 
-    /** Homography from normalized frame to the unit square spanned by the quad. */
+    /**
+     * Homography from normalized frame to the unit square spanned by the quad.
+     */
     private static double[] squareToQuadInverse(float[] q) {
         double[][] a = new double[8][9];
         double[] sx = {0, 1, 1, 0}, sy = {0, 0, 1, 1};
@@ -724,9 +780,12 @@ public final class BreadboardLattice {
         }
         for (int col = 0; col < 8; col++) {
             int pivot = col;
-            for (int r = col + 1; r < 8; r++) if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
+            for (int r = col + 1; r < 8; r++)
+                if (Math.abs(a[r][col]) > Math.abs(a[pivot][col])) pivot = r;
             if (Math.abs(a[pivot][col]) < 1e-12) return null;
-            double[] swap = a[col]; a[col] = a[pivot]; a[pivot] = swap;
+            double[] swap = a[col];
+            a[col] = a[pivot];
+            a[pivot] = swap;
             for (int r = 0; r < 8; r++) {
                 if (r == col) continue;
                 double f = a[r][col] / a[col][col];

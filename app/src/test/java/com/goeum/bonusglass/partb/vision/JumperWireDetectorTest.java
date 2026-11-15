@@ -1,5 +1,6 @@
 package com.goeum.bonusglass.partb.vision;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -23,5 +24,13 @@ public class JumperWireDetectorTest {
         assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"), wire("J17", "RJ1:11", "black")));
         assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"), wire("J14", "RA1:11", "black")));
         assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"), wire("J14", "I11", "black")));
+    }
+
+    @Test
+    public void yellowIsNotGreen() {
+        // A comment once swallowed the orange return, so hues 16-35 read as green.
+        assertEquals("orange", JumperWireDetector.colorName(12));
+        assertEquals("yellow", JumperWireDetector.colorName(22));
+        assertEquals("green", JumperWireDetector.colorName(60));
     }
 }

@@ -72,4 +72,12 @@ public class SightingMemoryTest {
         assertTrue(SightingMemory.holesAdjacent("RJ2:12", "RJ2:12"));
         assertFalse(SightingMemory.holesAdjacent("RJ2:12", "RJ2:13"));
     }
+
+    @Test public void reportsTheMostCommonReading() {
+        // A grid a column off for a frame moves every part with it.
+        SightingMemory<String> memory = wires().byMostCommon(w -> w);
+        for (String w : new String[]{"A23-B23", "A23-B23", "A24-B24", "A23-B23", "A22-B22"})
+            memory.update(w, true);
+        assertEquals("A23-B23", memory.current());
+    }
 }

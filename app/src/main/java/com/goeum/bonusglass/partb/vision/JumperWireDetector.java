@@ -319,11 +319,11 @@ public final class JumperWireDetector {
         return best;
     }
 
-    private static String colorName(double hue) {
+    static String colorName(double hue) {
         if (hue < 0) return "colored";
         if (hue < 8 || hue >= 170) return "red";
-        if (hue < 16)   // yellow under warm light reads 18-24 return "orange";
-            if (hue < 35) return "yellow";
+        if (hue < 16) return "orange";   // yellow under warm light reads 18-24
+        if (hue < 35) return "yellow";
         if (hue < 85) return "green";
         if (hue < 130) return "blue";
         return "purple";

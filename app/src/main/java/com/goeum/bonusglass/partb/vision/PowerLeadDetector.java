@@ -236,6 +236,11 @@ public final class PowerLeadDetector {
         return outer == null ? null : (jSide ? "RJ" : "RA") + (outer ? "2" : "1");
     }
 
+    /** A remembered lead on the rail line the red lines say now (it may predate them). */
+    public synchronized Lead remap(Lead lead, boolean positive) {
+        return lead == null ? null : new Lead(supplyRailHole(lead.railHole, positive), lead.framePoint);
+    }
+
     /** The rail line of that polarity, from the printed red line once known, else the kit's board. */
     private String supplyRailHole(String railHole, boolean positive) {
         boolean jSide = railHole.startsWith("RJ");

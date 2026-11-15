@@ -1,8 +1,12 @@
 package com.goeum.bonusglass.partb.observation;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Keeps parts through a covering hand: forgotten only after many unseen frames with a fitted grid.
@@ -12,9 +16,12 @@ public final class SightingMemory<T> {
         boolean same(T remembered, T seen);
     }
 
+    private static final int RECENT = 15;
+
     private static final class Entry<T> {
         T value;
         int misses;
+        final ArrayDeque<T> recent = new ArrayDeque<>();
 
         Entry(T value) {
             this.value = value;
@@ -23,6 +30,7 @@ public final class SightingMemory<T> {
 
     private final int missesToForget;
     private final SamePart<T> samePart;
+    private Function<T, String> key;
     private final List<Entry<T>> entries = new ArrayList<>();
 
     /**
@@ -35,6 +43,29 @@ public final class SightingMemory<T> {
     public SightingMemory(int missesToForget, SamePart<T> samePart) {
         this.missesToForget = missesToForget;
         this.samePart = samePart;
+    }
+
+    /**
+     * Reports each part's most common reading over its last sightings, not the latest one: the
+     * grid sometimes lands a column off for a frame, moving every part with it.
+     */
+    public SightingMemory<T> byMostCommon(Function<T, String> key) {
+        this.key = key;
+        return this;
+    }
+
+    private T mostCommon(ArrayDeque<T> recent) {
+        Map<String, Integer> counts = new HashMap<>();
+        T best = null;
+        int bestCount = 0;
+        for (T t : recent) {   // oldest first, so a tie goes to the newer reading
+            int c = counts.merge(key.apply(t), 1, Integer::sum);
+            if (c >= bestCount) {
+                bestCount = c;
+                best = t;
+            }
+        }
+        return best;
     }
 
     /**
@@ -65,8 +96,14 @@ public final class SightingMemory<T> {
                 entry = new Entry<>(sighting);
                 entries.add(entry);
             }
-            entry.value = sighting;
             entry.misses = 0;
+            if (key == null) {
+                entry.value = sighting;
+            } else {
+                entry.recent.addLast(sighting);
+                if (entry.recent.size() > RECENT) entry.recent.removeFirst();
+                entry.value = mostCommon(entry.recent);
+            }
             matched.add(entry);
         }
         if (boardVisible) {

@@ -117,6 +117,8 @@ public class MainActivity extends AppCompatActivity {
     private volatile boolean emptyBoardCaptured;   // this session
     private volatile boolean labelsFlipNoticed;
     private volatile boolean positivePinned, groundPinned;   // supply lead recorded, no longer re-read
+    private int positiveSteady, groundSteady;   // frames in a row the lead was read in one place
+    private static final int PIN_SIGHTINGS = 10;
     private volatile BoardTrackingOverlayView.RailGuides latestRailGuides;
     private final ResistorLeadDetector resistorDetector = new ResistorLeadDetector();
     // Hole names (A-J, 1..30) follow the wearer's view; the board may lie either way round.
@@ -208,17 +210,21 @@ public class MainActivity extends AppCompatActivity {
     // What the checklist and the model are told; the overlay draws only the current sightings,
     // because a remembered position no longer matches the picture once the camera moves.
     private final SightingMemory<ResistorDetectionResult> resistorMemory =
-            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
+            new SightingMemory<ResistorDetectionResult>(FORGET_AFTER_UNSEEN_FRAMES)
+                    .byMostCommon(r -> r.terminalA + "-" + r.terminalB);
     private final SightingMemory<FootprintSelector.Led> ledMemory =
-            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
+            new SightingMemory<FootprintSelector.Led>(FORGET_AFTER_UNSEEN_FRAMES)
+                    .byMostCommon(l -> l.holeA + "-" + l.holeB);
     private final SightingMemory<FootprintSelector.Button> buttonMemory =
-            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES, MainActivity::sameButton);
+            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES, MainActivity::sameButton)
+                    .byMostCommon(b -> b.sideA[0] + "-" + b.sideB[0]);
     private final SightingMemory<PowerLeadDetector.Lead> positiveMemory =
-            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
+            new SightingMemory<PowerLeadDetector.Lead>(FORGET_AFTER_UNSEEN_FRAMES).byMostCommon(l -> l.railHole);
     private final SightingMemory<PowerLeadDetector.Lead> groundMemory =
-            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES);
+            new SightingMemory<PowerLeadDetector.Lead>(FORGET_AFTER_UNSEEN_FRAMES).byMostCommon(l -> l.railHole);
     private final SightingMemory<JumperWireDetector.Jumper> jumperMemory =
-            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES, JumperWireDetector::sameWire);
+            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES, JumperWireDetector::sameWire)
+                    .byMostCommon(j -> j.color + " " + j.key());
     private volatile PowerLeadDetector.Result latestPower;
     private volatile boolean circuitHasResistor = true;
     private final com.goeum.bonusglass.partb.board.BreadboardDefinition boardDefinition =
@@ -723,9 +729,9 @@ public class MainActivity extends AppCompatActivity {
                         input.readFully(packet);
 
                         boolean videoFrame = (flags & android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0;
-                        boolean decoded = decoder.queuePacket(packet, presentationTimeUs, flags);
+                        boolean decoded = decoder.queuePacket(packet, presentationTimeUs, flags & 0xFFFF);
                         streamMetrics.record(size + 16, presentationTimeUs, videoFrame, decoded,
-                                SystemClock.elapsedRealtimeNanos());
+                                SystemClock.elapsedRealtimeNanos(), flags);
                         if (decoded && videoFrame) {
                             count++;
                             fpsWindowFrames++;
@@ -1067,7 +1073,7 @@ public class MainActivity extends AppCompatActivity {
         VisionObservation.Seen seen = new VisionObservation.Seen();
         ResistorDetectionResult resistor = resistorMemory.current();
         if (resistor != null) seen.resistorHoles = new String[]{resistor.terminalA, resistor.terminalB};
-        PowerLeadDetector.Lead positive = positiveMemory.current(), ground = groundMemory.current();
+        PowerLeadDetector.Lead positive = positiveLead(), ground = groundLead();
         if (positive != null) seen.positiveRailHole = positive.railHole;
         if (ground != null) seen.groundRailHole = ground.railHole;
         List<JumperWireDetector.Jumper> jumpers = jumperMemory.all();
@@ -1089,6 +1095,7 @@ public class MainActivity extends AppCompatActivity {
         }
         com.goeum.bonusglass.partb.evaluation.CircuitEvaluation e = outcome.evaluation;
         latestEvaluation = e;
+        logVerdictChange(seen, e);
         if (!"arduino-dino-game".equals(activeCircuit.id)) coverageSummary.setText(String.format(Locale.US,
                 "Coverage · %.0f%% · %d done · %d missing · %d unknown · %d incorrect",
                 e.coverage * 100, e.satisfied.size(), e.missing.size(), e.unknown.size(),
@@ -1235,6 +1242,29 @@ public class MainActivity extends AppCompatActivity {
         colors.add(color);
     }
 
+    private PowerLeadDetector.Lead positiveLead() {
+        return powerDetector.remap(positiveMemory.current(), true);
+    }
+
+    private PowerLeadDetector.Lead groundLead() {
+        return powerDetector.remap(groundMemory.current(), false);
+    }
+
+    private String lastVerdictLog = "";
+
+    /** Logs what the circuit check was given whenever its verdict or input changes. */
+    private void logVerdictChange(VisionObservation.Seen seen,
+                                  com.goeum.bonusglass.partb.evaluation.CircuitEvaluation e) {
+        StringBuilder wires = new StringBuilder();
+        for (String[] j : seen.jumpers) wires.append(j[0]).append('-').append(j[1]).append(' ');
+        String line = "resistor " + (seen.resistorHoles == null ? "-" : String.join("-", seen.resistorHoles))
+                + ", +5V " + seen.positiveRailHole + ", GND " + seen.groundRailHole + ", wires " + wires
+                + "| " + e.satisfied.size() + " done, " + e.incorrect.size() + " wrong";
+        if (line.equals(lastVerdictLog)) return;
+        lastVerdictLog = line;
+        Log.i("CircuitProgress", line);
+    }
+
     /** The printed red rail lines say the hole labels are turned around: say so once. */
     private void noteLabelsFlipped() {
         if (labelsFlipNoticed || !Boolean.TRUE.equals(powerDetector.labelsLookFlipped())) return;
@@ -1257,11 +1287,31 @@ public class MainActivity extends AppCompatActivity {
                 gridFitted && !resistorDetector.sawBodyLastFrame());
         // Supply leads go in first and then stay: once confirmed they are kept, even when covered,
         // until a power problem is suspected (dark screen) or the board is reset.
-        if (!positivePinned) positivePinned = positiveMemory.update(power.positive, gridFitted) != null && power.positive != null;
-        if (!groundPinned) groundPinned = groundMemory.update(power.ground, gridFitted) != null && power.ground != null;
+        // A lead being plugged in is read in passing places; pin it only once it holds still.
+        if (!positivePinned) {
+            positiveSteady = steady(positiveMemory.current(), power.positive, positiveSteady);
+            positiveMemory.update(power.positive, gridFitted);
+            positivePinned = positiveSteady >= PIN_SIGHTINGS;
+        }
+        if (!groundPinned) {
+            groundSteady = steady(groundMemory.current(), power.ground, groundSteady);
+            groundMemory.update(power.ground, gridFitted);
+            groundPinned = groundSteady >= PIN_SIGHTINGS;
+        }
         jumperMemory.update(jumpers, gridFitted);
         ledMemory.update(parts.led, gridFitted);
         buttonMemory.update(parts.buttons, gridFitted);
+    }
+
+    /** Sightings in a row at about the same rail hole; a frame without the lead does not count. */
+    private static int steady(PowerLeadDetector.Lead before, PowerLeadDetector.Lead seen, int count) {
+        if (seen == null) return count;
+        if (before == null) return 1;
+        String a = before.railHole, b = seen.railHole;
+        boolean sameLine = a.substring(0, a.indexOf(':')).equals(b.substring(0, b.indexOf(':')));
+        int columns = Math.abs(Integer.parseInt(a.substring(a.indexOf(':') + 1))
+                - Integer.parseInt(b.substring(b.indexOf(':') + 1)));
+        return sameLine && columns <= 1 ? count + 1 : 1;
     }
 
     /**
@@ -1352,6 +1402,8 @@ public class MainActivity extends AppCompatActivity {
             Log.i("PowerDetector", "screen dark: checking the supply leads again");
             positivePinned = false;
             groundPinned = false;
+            positiveSteady = 0;
+            groundSteady = 0;
         }
         hintProblem = problem;
         hintLevel = level;
@@ -1491,6 +1543,8 @@ public class MainActivity extends AppCompatActivity {
         groundMemory.reset();
         positivePinned = false;
         groundPinned = false;
+        positiveSteady = 0;
+        groundSteady = 0;
         jumperMemory.reset();
         ledMemory.reset();
         buttonMemory.reset();
@@ -2197,7 +2251,7 @@ public class MainActivity extends AppCompatActivity {
         ResistorDetectionResult resistor = resistorMemory.current();
         return jumpers + "|" + (resistor == null ? "" : resistor.terminalA + "-" + resistor.terminalB)
                 + "|" + (ledMemory.current() != null) + "|" + buttonMemory.all().size()
-                + "|" + PowerLeadDetector.summary(positiveMemory.current(), groundMemory.current())
+                + "|" + PowerLeadDetector.summary(positiveLead(), groundLead())
                 + "|" + reportedOled + "|" + emptyBoardCaptured;
     }
 
@@ -2265,7 +2319,7 @@ public class MainActivity extends AppCompatActivity {
         String partsReport = PartsReport.describe(jumperText,
                 resistor == null ? null : new String[]{resistor.terminalA, resistor.terminalB},
                 ledMemory.current() != null, buttonMemory.current() != null,
-                PowerLeadDetector.summary(positiveMemory.current(), groundMemory.current()),
+                PowerLeadDetector.summary(positiveLead(), groundLead()),
                 extraPartsReport());
         byte[] jpeg = tracked
                 ? BoardActivityMeter.rectifiedJpeg(sample, result.outlineOrBoard(),
@@ -2599,6 +2653,7 @@ public class MainActivity extends AppCompatActivity {
             root.put("stalls", stream.stalls);
             root.put("stallDurationMs", stream.stallDurationMs);
             root.put("decoderDrops", stream.decoderDrops);
+            root.put("senderDrops", stream.senderDrops);
             root.put("receivedFrames", stream.receivedFrames);
             // Electrical coverage stays zero until vision assigns component terminals to holes.
             root.put("coverage", 0.0);

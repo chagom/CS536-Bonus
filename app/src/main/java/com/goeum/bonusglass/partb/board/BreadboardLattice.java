@@ -367,7 +367,14 @@ public final class BreadboardLattice {
         // Printed row letters at both ends look like holes: split the surplus between the ends.
         int extra = found - columns, trimStart = extra / 2;
         if (extra % 2 == 1 && counts[run[0]] < counts[run[1]]) trimStart++;
-        if (previous != null && extra > 0) {
+        // The board outline is symmetric, so the 30 columns sit centered in it.
+        double boardMiddle = RECTIFIED_WIDTH / 2.0 - columnSlope * (RECTIFIED_HEIGHT / 2.0 - vCenter);
+        double centeredTrim = (boardMiddle - phase - (minIndex + run[0]) * columnPitch) / columnPitch
+                - (columns - 1) / 2.0;
+        long centered = Math.round(centeredTrim);
+        if (extra > 0 && centered >= 0 && centered <= extra && Math.abs(centeredTrim - centered) < .3) {
+            trimStart = (int) centered;
+        } else if (previous != null && extra > 0) {
             trimStart = closestToPrevious(previous, frameToRect, rowSlope, columnSlope, uCenter,
                     vCenter, phase + (minIndex + run[0]) * columnPitch, columnPitch, extra,
                     vFirst + 5.5 * rowPitch, columns, trimStart);

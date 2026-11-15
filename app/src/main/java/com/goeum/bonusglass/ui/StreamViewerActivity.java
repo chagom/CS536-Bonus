@@ -116,7 +116,7 @@ public final class StreamViewerActivity extends AppCompatActivity {
         }
     }
 
-    /** {int32 length, int64 ptsUs, int32 flags, data} packets into the hardware decoder. */
+    /** {int32 length, int64 ptsUs, int32 flags (upper 16 bits: sender drops), data} packets into the decoder. */
     private void receiveH264(HttpURLConnection c, DataInputStream input, String device, int mine)
             throws IOException {
         int width = header(c, "X-Video-Width", 640);
@@ -136,8 +136,8 @@ public final class StreamViewerActivity extends AppCompatActivity {
                 byte[] packet = new byte[size];
                 input.readFully(packet);
                 boolean frame = (flags & android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0;
-                boolean decoded = decoder.queuePacket(packet, ptsUs, flags);
-                metrics.record(size + 16, ptsUs, frame, decoded, SystemClock.elapsedRealtimeNanos());
+                boolean decoded = decoder.queuePacket(packet, ptsUs, flags & 0xFFFF);
+                metrics.record(size + 16, ptsUs, frame, decoded, SystemClock.elapsedRealtimeNanos(), flags);
                 lastShown = showMetrics(lastShown, "H.264", device, width, height, true, mine);
             }
         } finally {
@@ -178,7 +178,7 @@ public final class StreamViewerActivity extends AppCompatActivity {
         if (now - lastShown < 1000) return lastShown;
         StreamMetrics.Snapshot m = metrics.snapshot();
         String timing = timed
-                ? String.format(Locale.US, " · jitter %.1f ms · %d stalls", m.arrivalJitterMs, m.stalls)
+                ? String.format(Locale.US, " · jitter %.1f ms · %d stalls · %d dropped", m.arrivalJitterMs, m.stalls, m.senderDrops)
                 : "";
         String text = String.format(Locale.US, "LIVE · %s · %s %dx%d\n%.1f fps · %.2f Mbps%s · %d frames",
                 device, codec, width, height, m.receivedFps, m.payloadMbps, timing, m.receivedFrames);

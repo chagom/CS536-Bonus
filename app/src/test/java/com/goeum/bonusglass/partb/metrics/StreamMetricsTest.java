@@ -30,6 +30,14 @@ public class StreamMetricsTest {
         assertTrue(s.arrivalJitterMs > 0);
     }
 
+    @Test public void readsSenderDropsFromUpperFlagBits() {
+        StreamMetrics metrics = new StreamMetrics();
+        metrics.record(1_000, 1_000, true, true, 1, 1 | 3 << 16);
+        assertEquals(3, metrics.snapshot().senderDrops);
+        metrics.reset();
+        assertEquals(0, metrics.snapshot().senderDrops);
+    }
+
     @Test public void codecConfigBytesDoNotCountAsFrames() {
         StreamMetrics metrics = new StreamMetrics();
         metrics.record(100, 0, false, true, 1);

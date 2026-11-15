@@ -28,6 +28,8 @@ public final class H264StreamServer implements Closeable {
     /** The viewer being streamed to. A newer viewer replaces it: over Wi-Fi a lost one can look alive for minutes. */
     private Socket currentClient;
     private boolean waitingForKeyFrame = true;
+    /** Frames dropped for the current viewer, sent in the upper 16 bits of each packet's flags. */
+    private int dropped;
 
     private byte[] codecConfig;
     private long codecConfigPts;
@@ -102,6 +104,7 @@ public final class H264StreamServer implements Closeable {
 
         if (packets.size() >= MAX_QUEUE_SIZE) {
             Log.w(TAG, "Client is behind; dropping GOP and waiting for key frame");
+            dropped += packets.size();
             packets.clear();
             waitingForKeyFrame = true;
 
@@ -109,7 +112,7 @@ public final class H264StreamServer implements Closeable {
             waitingForKeyFrame = false;
         }
 
-        packets.addLast(new Packet(data, presentationTimeUs, flags));
+        packets.addLast(new Packet(data, presentationTimeUs, flags | Math.min(dropped, 0x7FFF) << 16));
         notifyAll();
     }
 
@@ -198,6 +201,7 @@ public final class H264StreamServer implements Closeable {
             previous = currentClient;
             currentClient = client;
             packets.clear();
+            dropped = 0;
             waitingForKeyFrame = true;
             notifyAll();
         }

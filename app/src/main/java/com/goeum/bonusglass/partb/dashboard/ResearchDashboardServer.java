@@ -56,7 +56,7 @@ public final class ResearchDashboardServer implements Closeable {
             metricRows.addLast(System.currentTimeMillis() + "," + csv(d.optString("circuit")) + ","
                     + d.optBoolean("cvEnabled", true) + "," + d.optDouble("receivedFps") + "," + d.optDouble("payloadMbps") + ","
                     + d.optDouble("arrivalJitterMs") + "," + d.optLong("stalls") + ","
-                    + d.optLong("stallDurationMs") + "," + d.optLong("decoderDrops") + ","
+                    + d.optLong("stallDurationMs") + "," + d.optLong("decoderDrops") + "," + d.optLong("senderDrops") + ","
                     + d.optLong("processingMs") + "," + csv(d.optString("trackingState")) + ","
                     + d.optDouble("confidence"));
             while (metricRows.size() > MAX_METRIC_ROWS) metricRows.removeFirst();
@@ -102,7 +102,7 @@ public final class ResearchDashboardServer implements Closeable {
     }
 
     private synchronized String metricsCsv() {
-        StringBuilder csv = new StringBuilder("unix_time_ms,circuit,cv_enabled,received_fps,application_mbps,arrival_jitter_ms,stalls,stall_duration_ms,decoder_drops,cv_processing_ms,tracking_state,tracking_confidence\n");
+        StringBuilder csv = new StringBuilder("unix_time_ms,circuit,cv_enabled,received_fps,application_mbps,arrival_jitter_ms,stalls,stall_duration_ms,decoder_drops,sender_drops,cv_processing_ms,tracking_state,tracking_confidence\n");
         for (String row : metricRows) csv.append(row).append('\n');
         return csv.toString();
     }
@@ -138,7 +138,7 @@ public final class ResearchDashboardServer implements Closeable {
                 + "edges.forEach((e,i)=>{const a=pos[e.source],b=pos[e.target];if(!a||!b)return;const color=e.state==='CORRECT'?'#34d399':e.state==='INCORRECT'?'#f87171':'#facc15',dash=e.state==='UNKNOWN'?'10 8':'none',my=(a.y+b.y)/2-10-i*8;out=`<path d='M ${a.x} ${a.y} C ${(a.x+b.x)/2} ${a.y}, ${(a.x+b.x)/2} ${b.y}, ${b.x} ${b.y}' fill='none' stroke='${color}' stroke-width='5' stroke-dasharray='${dash}'/><text class='edgeLabel' x='${(a.x+b.x)/2}' y='${my}' text-anchor='middle'>${esc(e.label)}</text>`+out});if(d.wireDetected){out+=`<line class='observed' x1='310' y1='345' x2='590' y2='345'/><circle class='observedNode' cx='310' cy='345' r='10'/><circle class='observedNode' cx='590' cy='345' r='10'/><text class='terminalLabel' x='310' y='375' text-anchor='middle'>${esc(d.endpointA)}</text><text class='terminalLabel' x='590' y='375' text-anchor='middle'>${esc(d.endpointB)}</text><text x='450' y='332' fill='#f9a8d4' text-anchor='middle'>Observed physical wire</text>`}svg.innerHTML=out}"
                 + "async function tick(){try{const d=await fetch('/api/state',{cache:'no-store'}).then(r=>r.json());"
                 + "$('circuit').textContent=d.circuit||'No circuit';$('tracking').textContent=d.trackingState||'WAITING';$('tracking').style.color=d.trackingState==='TRACKING'?'#34d399':'#facc15';"
-                + "$('vision').textContent=`confidence ${Number(d.confidence||0).toFixed(2)} · ${d.holes||0} holes`;$('mode').textContent=d.cvEnabled===false?'CV OFF':'CV ON';$('fps').textContent=Number(d.receivedFps||d.fps||0).toFixed(1);$('throughput').textContent=`Application stream ${Number(d.payloadMbps||0).toFixed(2)} Mbps`;$('jitter').textContent=`Arrival jitter ${Number(d.arrivalJitterMs||0).toFixed(1)} ms`;$('stalls').textContent=`Stalls ${d.stalls||0} · ${(Number(d.stallDurationMs||0)/1000).toFixed(2)} s · decoder drops ${d.decoderDrops||0}`;$('latency').textContent=`CV ${d.processingMs||0} ms`;"
+                + "$('vision').textContent=`confidence ${Number(d.confidence||0).toFixed(2)} · ${d.holes||0} holes`;$('mode').textContent=d.cvEnabled===false?'CV OFF':'CV ON';$('fps').textContent=Number(d.receivedFps||d.fps||0).toFixed(1);$('throughput').textContent=`Application stream ${Number(d.payloadMbps||0).toFixed(2)} Mbps`;$('jitter').textContent=`Arrival jitter ${Number(d.arrivalJitterMs||0).toFixed(1)} ms`;$('stalls').textContent=`Stalls ${d.stalls||0} · ${(Number(d.stallDurationMs||0)/1000).toFixed(2)} s · decoder drops ${d.decoderDrops||0} · sender drops ${d.senderDrops||0}`;$('latency').textContent=`CV ${d.processingMs||0} ms`;"
                 + "$('coverage').textContent=Math.round((d.coverage||0)*100);$('fill').style.width=`${(d.coverage||0)*100}%`;"
                 + "$('nets').innerHTML=(d.nets||[]).map(n=>`<div class='net ${n.state==='CORRECT'?'ok':n.state==='INCORRECT'?'bad':''}'><b>${esc(n.label)}</b> · ${esc(n.state)}</div>`).join('');graph(d);$('agent').textContent=d.assistant||'—';}catch(e){}setTimeout(tick,750)}tick();"
                 + "</script></body></html>";

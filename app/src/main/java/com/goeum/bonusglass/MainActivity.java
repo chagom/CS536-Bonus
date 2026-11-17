@@ -167,6 +167,10 @@ public class MainActivity extends AppCompatActivity {
     private boolean speechBegan;
     private volatile com.goeum.bonusglass.agent.GlassesVoice glassesVoice;
     private Button answerModeButton;
+    /** Checklist state of each reference net, by net id, for the dashboard. */
+    private volatile java.util.Map<String, String> netStates = java.util.Collections.emptyMap();
+    /** Last line sent to the glasses display, for the dashboard. */
+    private volatile String glassesLine = "";
     private static final String ANSWER_PREFS = "answers";
     private static final String ANSWER_AUTO = "auto";
     private static final long ANSWER_ONSET_MS = 3000L;   // later speech is the room
@@ -1189,6 +1193,7 @@ public class MainActivity extends AppCompatActivity {
                     .append(state).append('\n');
             progressWords.add(net.label + " " + state);
         }
+        java.util.Map<String, String> states = new java.util.HashMap<>();
         connectionProgress = "connection progress (DONE = "
                 + (gameCircuit ? "proven by the Arduino; DONE (screen on) = the camera sees the display lit, which proves its power, SDA and SCL" : "seen by the camera")
                 + ", SEEN BY AI / LOOKS WRONG (AI) = your own earlier judgment from the photo"
@@ -1203,7 +1208,9 @@ public class MainActivity extends AppCompatActivity {
     /** Lines for the overlay: each side's red printed line, and its two rail rows marked + and -. */
     private BoardTrackingOverlayView.RailGuides railGuides(BreadboardLattice lattice,
                                                            PowerLeadDetector.Stripes stripes) {
+            states.put(net.id, state);
         if (lattice == null || stripes == null) return null;
+        netStates = states;
         List<Float> lines = new ArrayList<>();
         List<String> labels = new ArrayList<>();
         List<Integer> colors = new ArrayList<>();
@@ -2655,13 +2662,13 @@ public class MainActivity extends AppCompatActivity {
             root.put("decoderDrops", stream.decoderDrops);
             root.put("senderDrops", stream.senderDrops);
             root.put("receivedFrames", stream.receivedFrames);
-            // Electrical coverage stays zero until vision assigns component terminals to holes.
-            root.put("coverage", 0.0);
             root.put("assistant", assistantMessage == null ? "Waiting for session state."
-                    : assistantMessage.getText().toString().replace("Assistant · ", ""));
+                    : assistantMessage.getText().toString().replaceFirst("^Assistant( asks)? · ", ""));
+            root.put("glasses", glassesLine);
 
             JSONArray nodes = new JSONArray();
             for (ComponentDefinition component : circuit.components) {
+        glassesLine = message;
                 for (TerminalDefinition terminal : component.terminals) {
                     JSONObject node = new JSONObject();
                     node.put("id", component.id + "." + terminal.id);
@@ -2679,7 +2686,8 @@ public class MainActivity extends AppCompatActivity {
                 JSONObject netJson = new JSONObject();
                 netJson.put("id", net.id);
                 netJson.put("label", net.label);
-                netJson.put("state", "UNKNOWN");
+                netJson.put("state", state);
+                netJson.put("detail", detail);
                 nets.put(netJson);
                 TerminalRef first = null;
                 for (TerminalRef terminal : net.terminals) {
@@ -2690,7 +2698,7 @@ public class MainActivity extends AppCompatActivity {
                         edge.put("source", first.toString());
                         edge.put("target", terminal.toString());
                         edge.put("label", net.label);
-                        edge.put("state", "UNKNOWN");
+                        edge.put("state", state);
                         edge.put("kind", "required");
                         edges.put(edge);
                     }
@@ -2739,7 +2747,14 @@ public class MainActivity extends AppCompatActivity {
                 android.view.ViewGroup.LayoutParams params = box.getLayoutParams();
                 params.height = fullHeight;
                 box.setLayoutParams(params);
+            java.util.Map<String, String> states = netStates;
+            int done = 0;
                 box.post(() -> configureVideoTransform(videoWidth, videoHeight, rotation));
+                String detail = states.containsKey(net.id) ? states.get(net.id) : "UNKNOWN";
+                String state = detail.startsWith("DONE") ? "CORRECT"
+                        : detail.startsWith("LOOKS WRONG") ? "INCORRECT"
+                        : detail.equals("SEEN BY AI") ? "SEEN" : "UNKNOWN";
+                if (state.equals("CORRECT") || state.equals("SEEN")) done++;
                 return;
             }
             float targetScale = Math.max(viewWidth / rotatedWidth, viewHeight / rotatedHeight);
@@ -2761,3 +2776,5 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 }
+            root.put("coverage", circuit.referenceNets.isEmpty() ? 0
+                    : done / (double) circuit.referenceNets.size());

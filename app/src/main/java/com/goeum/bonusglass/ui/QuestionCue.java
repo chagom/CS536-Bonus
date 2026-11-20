@@ -46,6 +46,6 @@ public final class QuestionCue {
      * The phone's assistant line: "asks" for a question, so it reads as one.
      */
     public static String phoneLine(String spoken) {
-        return (question(spoken) != null ? "Assistant asks · " : "Assistant · ") + spoken;
+        return (question(spoken) != null ? "B·BOT asks · " : "B·BOT · ") + spoken;
     }
 }

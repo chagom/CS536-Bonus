@@ -25,7 +25,7 @@ public class QuestionCueTest {
     }
 
     @Test public void phoneLineSaysAsks() {
-        assertEquals("Assistant asks · Want a hint?", QuestionCue.phoneLine("Want a hint?"));
-        assertEquals("Assistant · Done.", QuestionCue.phoneLine("Done."));
+        assertEquals("B·BOT asks · Want a hint?", QuestionCue.phoneLine("Want a hint?"));
+        assertEquals("B·BOT · Done.", QuestionCue.phoneLine("Done."));
     }
 }

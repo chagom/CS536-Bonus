@@ -9,6 +9,7 @@ to say, the progress judgment, and an optional note for the glasses.
 Usage:
     MODEL_BACKEND=dummy python3 agent_server/server.py        # no model, for wiring tests
     AGENT_SERVER_SAVE_DIR=agent_server/captures ...           # also save every board image
+    AGENT_SERVER_LOG_DIR=agent_server/sessions ...            # one JSONL file of turns per session
     OPENAI_API_KEY=... MODEL_BACKEND=openai \\
         OPENAI_TEXT_MODEL=gpt-6-luna OPENAI_VISION_MODEL=gpt-6-luna \\
         python3 agent_server/server.py
@@ -37,6 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from arduino_link import ArduinoLink
 from backends import create_backend
+from level_gate import gate
 from prompt import build_system_prompt, limit_speech
 from speech import Speech
 
@@ -49,6 +51,8 @@ MAX_AUDIO_BYTES = 1024 * 1024   # about 30 s of 16 kHz mono; answers are a few s
 MAX_MODEL_CALLS = int(os.environ.get("AGENT_MAX_MODEL_CALLS", "30"))
 # Optional: keep every board image the model sees, for debugging and study records.
 SAVE_DIR = os.environ.get("AGENT_SERVER_SAVE_DIR")
+# Optional: one JSONL file per session with every turn and reply (no images), for the study.
+LOG_DIR = os.environ.get("AGENT_SERVER_LOG_DIR")
 
 log = logging.getLogger("agent_server")
 
@@ -115,6 +119,15 @@ def save_snapshot_image(session_id, body):
                                    body["snapshot"].get("trigger", "unknown"))
     with open(os.path.join(SAVE_DIR, name), "wb") as file:
         file.write(base64.b64decode(image))
+
+
+def append_log(session_id, record):
+    if not LOG_DIR:
+        return
+    os.makedirs(LOG_DIR, exist_ok=True)
+    record = {"t_ms": int(time.time() * 1000), "session_id": session_id, **record}
+    with open(os.path.join(LOG_DIR, session_id + ".jsonl"), "a", encoding="utf-8") as file:
+        file.write(json.dumps(record) + "\n")
 
 
 def normalize_reply(reply, circuit):
@@ -247,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
                 with sessions_lock:
                     sessions[session_id] = Session(circuit)
                 log.info("session %s started for %s", session_id[:8], circuit.get("name"))
+                append_log(session_id, {"type": "session_start", "circuit": circuit.get("id"),
+                                        "backend": backend.name})
                 self.send_json(200, {"session_id": session_id})
             elif self.path == "/v1/turn":
                 validate_turn(body)
@@ -262,14 +277,27 @@ class Handler(BaseHTTPRequestHandler):
                     log.warning("model call limit reached (%d); no call made", budget.limit)
                     self.send_json(200, BUDGET_REPLY if budget.used >= budget.limit else QUIET_REPLY)
                     return
+                model = backend._model_for(body)
                 with session.lock:
                     started = time.time()
                     reply = backend.respond(session.system_prompt, session.history, body)
-                    log.info("model took %.1f s", time.time() - started)
-                    reply = normalize_reply(reply, session.circuit)
+                    took = time.time() - started
+                    log.info("model took %.1f s", took)
+                    raw = normalize_reply(reply, session.circuit)
+                    # What the learner hears stays within the help level; history keeps that too.
+                    reply, rule = gate(raw, body)
+                    reply["filtered"] = rule
                     session.history.append({"turn": body, "reply": reply})
                 trigger = body["snapshot"].get("trigger")
-                log.info("turn %s/%s -> speak=%r", body["kind"], trigger, reply["speak"])
+                log.info("turn %s/%s model=%s help=%s text=%r answer_to=%r -> speak=%r%s", body["kind"], trigger,
+                         model, body.get("help"), body.get("text"), body.get("answer_to"), reply["speak"],
+                         f" (filtered {rule}: {raw['speak']!r})" if rule else "")
+                append_log(body["session_id"], {
+                    "type": "turn", "kind": body["kind"], "trigger": trigger, "text": body.get("text"),
+                    "answer_to": body.get("answer_to"), "help": body.get("help"), "model": model,
+                    "took_s": round(took, 2), "filtered": rule, "raw_reply": raw if rule else None,
+                    "image": bool(body["snapshot"].get("image_jpeg_base64")),
+                    "wire_summary": body["snapshot"].get("wire_summary"), "reply": reply})
                 self.send_json(200, reply)
             else:
                 self.send_json(404, {"error": "not found"})

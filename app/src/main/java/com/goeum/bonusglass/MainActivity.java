@@ -96,6 +96,7 @@ public class MainActivity extends AppCompatActivity {
     private TextView dashboardAddress;
     private TextureView videoTexture;
     private BoardTrackingOverlayView boardTrackingOverlay;
+    private com.goeum.bonusglass.ui.BBotOverlayView bbot;
     private TextView coverageSummary;
     private TextView circuitGraphSummary;
     private TextView assistantMessage;
@@ -118,7 +119,19 @@ public class MainActivity extends AppCompatActivity {
     private volatile boolean labelsFlipNoticed;
     private volatile boolean positivePinned, groundPinned;   // supply lead recorded, no longer re-read
     private int positiveSteady, groundSteady;   // frames in a row the lead was read in one place
-    private static final int PIN_SIGHTINGS = 10;
+    private static final int PIN_SIGHTINGS = 10, MOVE_SIGHTINGS = 20;
+    private Elsewhere positiveElsewhere, groundElsewhere;
+
+    /** Where a pinned lead keeps being read instead, and how many times in a row. */
+    private static final class Elsewhere {
+        final PowerLeadDetector.Lead lead;
+        final int count;
+
+        Elsewhere(PowerLeadDetector.Lead lead, int count) {
+            this.lead = lead;
+            this.count = count;
+        }
+    }
     private volatile BoardTrackingOverlayView.RailGuides latestRailGuides;
     private final ResistorLeadDetector resistorDetector = new ResistorLeadDetector();
     // Hole names (A-J, 1..30) follow the wearer's view; the board may lie either way round.
@@ -141,6 +154,9 @@ public class MainActivity extends AppCompatActivity {
     private volatile com.goeum.bonusglass.partb.evaluation.CircuitEvaluation latestEvaluation;
     private volatile int hintLevel;
     private volatile String hintProblem;
+    private String readingProblem;   // what the latest evaluation says is wrong, held or not
+    private long readingSinceMs;
+    private static final long PROBLEM_SETTLE_MS = com.goeum.bonusglass.partb.scaffolding.HintLadder.SETTLE_MS;
     private volatile double[] hintBox;          // lattice columns/rows, or null
     // The area the assistant pointed at after looking at the photo, and until when it shows.
     private volatile double[] aiBox;
@@ -152,6 +168,11 @@ public class MainActivity extends AppCompatActivity {
     // Connections the assistant judged from the photo; shown apart from the Arduino's proof.
     private volatile java.util.Set<String> aiSeenNets = java.util.Collections.emptySet();
     private volatile java.util.Set<String> aiWrongNets = java.util.Collections.emptySet();   // kind of the look that came with the pending reply
+    /** Checklist state of each reference net, by net id, for the dashboard. */
+    private volatile java.util.Map<String, String> netStates = java.util.Collections.emptyMap();
+    /** Last line sent to the glasses display, for the dashboard. */
+    private volatile String glassesLine = "";
+    private com.goeum.bonusglass.partb.scaffolding.BuildGuide buildGuide;
     // Wires and parts the assistant saw in the photo that the camera pipeline missed.
     private volatile List<String> aiAlsoSeen = new ArrayList<>();
     // Checklist items the assistant ticked after seeing them or asking the learner.
@@ -163,14 +184,24 @@ public class MainActivity extends AppCompatActivity {
     private boolean voiceListening;
     private volatile String awaitingAnswerKey;   // question line that opens the mic when finished
     private boolean listeningForAnswer;
+    private final com.goeum.bonusglass.partb.scaffolding.PendingQuestion pendingQuestion =
+            new com.goeum.bonusglass.partb.scaffolding.PendingQuestion();
+    private volatile com.goeum.bonusglass.partb.session.SessionLog sessionLog;
+    private final Object levelLock = new Object();
+    private String loggedProblem;
+    private int loggedLevel;
+    // Study condition: "progressive" keeps the assistant within the help level, "direct" does not.
+    private String condition = "progressive";
+    private volatile boolean enforce = true;
+    // Study toggles: the assistant's boxes, and its unprompted looks at the board.
+    private volatile boolean aiBoxes = true;
+    private boolean aiEvents = true;
+    private volatile String aiBoxKind;
+    private String aiBoxAction;
     private CharSequence lineBeforeListening;
     private boolean speechBegan;
     private volatile com.goeum.bonusglass.agent.GlassesVoice glassesVoice;
     private Button answerModeButton;
-    /** Checklist state of each reference net, by net id, for the dashboard. */
-    private volatile java.util.Map<String, String> netStates = java.util.Collections.emptyMap();
-    /** Last line sent to the glasses display, for the dashboard. */
-    private volatile String glassesLine = "";
     private static final String ANSWER_PREFS = "answers";
     private static final String ANSWER_AUTO = "auto";
     private static final long ANSWER_ONSET_MS = 3000L;   // later speech is the room
@@ -327,6 +358,7 @@ public class MainActivity extends AppCompatActivity {
         video = findViewById(R.id.video);
         videoTexture = findViewById(R.id.videoTexture);
         boardTrackingOverlay = findViewById(R.id.boardTrackingOverlay);
+        bbot = findViewById(R.id.bbotOverlay);
         coverageSummary = findViewById(R.id.coverageSummary);
         circuitGraphSummary = findViewById(R.id.circuitGraphSummary);
         assistantMessage = findViewById(R.id.assistantMessage);
@@ -402,6 +434,17 @@ public class MainActivity extends AppCompatActivity {
         circuitHasOled = circuit.hasComponentType("OLED_DISPLAY");
         showUnobservedCircuit(circuit);
         createAgent(circuit);
+        startSessionLog(circuit);
+        buildGuide = com.goeum.bonusglass.partb.scaffolding.BuildGuide.create(circuit.id,
+                findViewById(R.id.buildGuidePanel), findViewById(R.id.buildGuideTitle),
+                findViewById(R.id.buildGuideImage), findViewById(R.id.buildGuideText),
+                findViewById(R.id.buildGuideLeft), findViewById(R.id.buildGuideRight),
+                (spoken, glasses) -> {   // the panel shows the words; the chat keeps answers and hints
+                    sendAgentGuidance(0, glasses);
+                    narrator.interrupt();
+                    narrator.speak("guide-" + System.nanoTime(), spoken, true);
+                });
+        if (buildGuide != null) buildGuide.ask();
         sessionName.setText(circuit.name + " · "
                 + (AssemblySessionConfig.MODE_DEMO.equals(sessionConfig.inputMode)
                 ? "Demo mode" : "X3 Pro"));
@@ -419,20 +462,33 @@ public class MainActivity extends AppCompatActivity {
         applyAssistantServer();
 
         if (AssemblySessionConfig.MODE_DEMO.equals(sessionConfig.inputMode)) {
-            status.setText("Demo mode · Setup complete · No video input connected");
+            status.setText("No video yet");
         }
 
         connectButton.setOnClickListener(view -> {
             userDisconnected = false;
+            applyAssistantServer();
             connect();
         });
+        // Addresses were checked during setup; open them only to switch to another server.
+        View connectionPanel = findViewById(R.id.connectionPanel);
+        Button connectionToggle = findViewById(R.id.connectionToggle);
+        connectionToggle.setOnClickListener(view -> {
+            boolean open = connectionPanel.getVisibility() != View.VISIBLE;
+            connectionPanel.setVisibility(open ? View.VISIBLE : View.GONE);
+            connectionToggle.setText(open ? "Connection ▾" : "Connection ▸");
+        });
+        if (AssemblySessionConfig.MODE_X3_PRO.equals(sessionConfig.inputMode)) {
+            mainHandler.post(connectButton::performClick);
+        }
         disconnectButton.setOnClickListener(view -> {
             userDisconnected = true;
+            slog("disconnect", "why", "button");
             disconnect();
             status.setText("Disconnected");
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         });
-        assistantAskButton.setOnClickListener(view -> answerCircuitQuestion());
+        assistantAskButton.setOnClickListener(view -> answerCircuitQuestion("typed"));
         assistantMicButton.setOnClickListener(view -> startVoiceQuestion());
         configureSpeechRecognition();
         voiceMuteButton.setOnClickListener(view -> {
@@ -442,22 +498,22 @@ public class MainActivity extends AppCompatActivity {
         voiceRepeatButton.setOnClickListener(view -> narrator.repeat());
         captureEmptyBoardButton.setOnClickListener(view -> {
             if (SystemClock.elapsedRealtime() - lastFrameAtMs > 1500) {
-                String message = "The glasses video isn't coming in. Tap Connect, then try again.";
-                assistantMessage.setText("Assistant · " + message);
+                String message = "I'm not getting the glasses video. Tap Connect and try again.";
+                assistantMessage.setText("B·BOT · " + message);
                 narrator.speak("baseline-no-video-" + System.nanoTime(), message, true);
                 return;
             }
             baselineCaptureRequested.set(true);
-            assistantMessage.setText("Assistant · Hold the empty board steady while I capture it.");
+            assistantMessage.setText("B·BOT · Hold the empty board still for a sec while I grab it.");
             // If no usable frame arrives soon, say why instead of waiting silently.
             mainHandler.postDelayed(() -> {
                 if (!baselineCaptureRequested.getAndSet(false)) return;
                 String message = SystemClock.elapsedRealtime() - lastFrameAtMs > 1500
-                        ? "The glasses video stopped. Tap Connect, then try again."
+                        ? "The glasses video stopped. Tap Connect and try again."
                         : latestLattice == null
-                        ? "I can't make out the hole grid. Keep the whole board in view and try again."
-                        : "I still see parts on the board. Remove them all and try again.";
-                assistantMessage.setText("Assistant · " + message);
+                        ? "I can't make out the holes. Get the whole board in view and try again."
+                        : "I still see parts on the board. Take them all off and try again.";
+                assistantMessage.setText("B·BOT · " + message);
                 narrator.speak("baseline-timeout-" + System.nanoTime(), message, true);
             }, 4000);
         });
@@ -474,17 +530,20 @@ public class MainActivity extends AppCompatActivity {
             aiWrongNets = java.util.Collections.emptySet();
             boardTrackingOverlay.setResistorDetection(null);
             showUnobservedCircuit(activeCircuit);
-            assistantMessage.setText("Assistant · Empty-board baseline cleared.");
+            assistantMessage.setText("B·BOT · Okay, I forgot the empty board.");
             updateDashboard();
         });
         updateVoiceMuteLabel();
-        narrator.speak("assembly-open-" + circuit.id,
-                "Place the entire breadboard in view. Keep the power disconnected while assembling.");
+        if (buildGuide == null) {   // with a guide, B·BOT's question is the greeting
+            narrator.speak("assembly-open-" + circuit.id,
+                    "Get the whole breadboard in view, and keep the power unplugged while you build.");
+        }
     }
 
     @Override
     protected void onStop() {
         super.onStop();
+        slog("disconnect", "why", "app_stopped");
         disconnect();
         status.setText("Paused: tap Connect to resume");
     }
@@ -824,6 +883,8 @@ public class MainActivity extends AppCompatActivity {
 
         HttpURLConnection old = connection;
         connection = null;
+        com.goeum.bonusglass.partb.session.SessionLog log = sessionLog;
+        if (log != null) log.close();
 
         H264Decoder oldDecoder = h264Decoder;
         h264Decoder = null;
@@ -896,10 +957,10 @@ public class MainActivity extends AppCompatActivity {
                             // An "empty" photo with parts on it would hide those parts later.
                             Log.i("ResistorDetector", "Empty-board baseline refused: parts on the board");
                             runOnUiThread(() -> {
-                                assistantMessage.setText("Assistant · The board isn't empty yet. Remove "
-                                        + "the resistor and wires, then tap Capture empty board again.");
+                                assistantMessage.setText("B·BOT · Hmm, the board isn't empty yet. Take off "
+                                        + "the resistor and wires, then tap Empty board again.");
                                 narrator.speak("baseline-refused-" + System.nanoTime(),
-                                        "The board isn't empty yet. Remove the parts and try again.", true);
+                                        "Hmm, the board isn't empty yet. Clear it off and try again.", true);
                             });
                         } else if (result.hasReliablePose() && lattice != null
                                 && baselineCaptureRequested.getAndSet(false)) {
@@ -915,9 +976,9 @@ public class MainActivity extends AppCompatActivity {
                                     + (resistorBaseline ? "captured" : "could not be saved"));
                             runOnUiThread(() -> {
                                 String message = resistorBaseline
-                                        ? "Empty board saved. You can put the parts back."
-                                        : "I couldn't save the empty board. Please try again.";
-                                assistantMessage.setText("Assistant · " + message);
+                                        ? "Got the empty board! You can put the parts back."
+                                        : "Hmm, I couldn't save the empty board. Try again?";
+                                assistantMessage.setText("B·BOT · " + message);
                                 narrator.speak("baseline-" + System.nanoTime(), message, true);
                             });
                         }
@@ -998,14 +1059,15 @@ public class MainActivity extends AppCompatActivity {
                             if (connectionId == session && generation == trackingGeneration) {
                                 latestTrackingResult = result;
                                 boardTrackingOverlay.setTrackingResult(result);
+                                bbot.setBoard(result.outlineOrBoard());
                                 boardTrackingOverlay.setMoving(boardTracker.lastShift() > HEAD_MOVING_SHIFT);
                                 boardTrackingOverlay.setLandmarks(landmarks(lattice), LANDMARK_HOLES);
                                 updateAssistantForTracking(result);
                                 if (capturedForUi) {
-                                    assistantMessage.setText("Assistant · Empty board captured. "
-                                            + "Insert one colored wire.");
+                                    assistantMessage.setText("B·BOT · Got the empty board! "
+                                            + "Now put in one colored wire.");
                                     narrator.speak("empty-board-captured",
-                                            "Empty board captured. Insert one colored wire.");
+                                            "Got the empty board! Now put in one colored wire.");
                                 }
                                 if (resistorForUi != null) {
                                     updateObservedResistor(resistorForUi);
@@ -1052,20 +1114,30 @@ public class MainActivity extends AppCompatActivity {
         if (oldThread != null) oldThread.quitSafely();
         if (boardTrackingOverlay != null) {
             mainHandler.post(boardTrackingOverlay::clearTracking);
+            mainHandler.post(() -> bbot.setBoard(null));
         }
     }
 
     private void showUnobservedCircuit(CircuitDefinition circuit) {
-        coverageSummary.setText("arduino-dino-game".equals(circuit.id)
-                ? "Progress · 0 / " + circuit.referenceNets.size() + "\nConfirmed by Arduino 0 · by the screen 0 · Seen by AI 0"
-                : "Progress · 0 / " + circuit.referenceNets.size());
-        StringBuilder graph = new StringBuilder("Current circuit graph\n");
+        coverageSummary.setText("Progress · 0 / " + circuit.referenceNets.size());
+        StringBuilder graph = new StringBuilder("Current circuit graph · no wires seen yet\n");
         for (com.goeum.bonusglass.partb.circuit.CircuitDefinition.ReferenceNet net : circuit.referenceNets) {
             graph.append("○ ").append(net.label).append(" · UNKNOWN\n");
         }
-        graph.append("Vision has not assigned any wire endpoints to holes yet.");
-        circuitGraphSummary.setText(graph.toString());
+        circuitGraphSummary.setText(withFootnote(graph.toString().trim(), "arduino-dino-game".equals(circuit.id)
+                ? "Confirmed by Arduino 0 · by the screen 0 · Seen by AI 0" : null));
         updateDashboard();
+    }
+
+    /** The list, with a small gray note under it. */
+    private static CharSequence withFootnote(String list, String note) {
+        if (note == null) return list;
+        android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder(list).append("\n\n");
+        int start = text.length();
+        text.append(note);
+        text.setSpan(new android.text.style.RelativeSizeSpan(.8f), start, text.length(), 0);
+        text.setSpan(new android.text.style.ForegroundColorSpan(0xFF87909F), start, text.length(), 0);
+        return text;
     }
 
     /**
@@ -1101,9 +1173,7 @@ public class MainActivity extends AppCompatActivity {
         latestEvaluation = e;
         logVerdictChange(seen, e);
         if (!"arduino-dino-game".equals(activeCircuit.id)) coverageSummary.setText(String.format(Locale.US,
-                "Coverage · %.0f%% · %d done · %d missing · %d unknown · %d incorrect",
-                e.coverage * 100, e.satisfied.size(), e.missing.size(), e.unknown.size(),
-                e.incorrect.size()));
+                "Coverage · %.0f%%", e.coverage * 100));
         // Only the controlled LED scenarios have a calibrated camera-to-component profile.
         // New scenario definitions remain honest UNKNOWNs until their own multi-part detectors exist.
         boolean controlledLedProfile = "led-button".equals(activeCircuit.id)
@@ -1165,6 +1235,7 @@ public class MainActivity extends AppCompatActivity {
                 ? com.goeum.bonusglass.partb.scaffolding.GameWiringProof.screenNets(screenLitSeen)
                 : java.util.Collections.<String>emptySet());
         byScreen.removeAll(proven);
+        String sources = null;
         if (gameCircuit) {
             int onlySeen = 0;
             for (String id : seenByAi) {
@@ -1172,12 +1243,15 @@ public class MainActivity extends AppCompatActivity {
             }
             int total = activeCircuit.referenceNets.size();
             int done = proven.size() + byScreen.size() + onlySeen;
-            coverageSummary.setText(String.format(Locale.US,
-                    "Progress · %d / %d\nConfirmed by Arduino %d · by the screen %d · Seen by AI %d%s",
-                    done, total, proven.size(), byScreen.size(), onlySeen,
-                    arduinoReporting ? "" : " · no Arduino connected"));
+            coverageSummary.setText(String.format(Locale.US, "Progress · %d / %d", done, total));
+            sources = String.format(Locale.US, "Confirmed by Arduino %d · by the screen %d · Seen by AI %d%s",
+                    proven.size(), byScreen.size(), onlySeen, arduinoReporting ? "" : " · no Arduino connected");
+        } else {   // the counts go small under the list; the box keeps only the percentage
+            sources = String.format(Locale.US, "%d done · %d missing · %d unknown · %d incorrect",
+                    e.satisfied.size(), e.missing.size(), e.unknown.size(), e.incorrect.size());
         }
         List<String> progressWords = new ArrayList<>();
+        java.util.Map<String, String> states = new java.util.HashMap<>();
         for (com.goeum.bonusglass.partb.circuit.CircuitDefinition.ReferenceNet net : activeCircuit.referenceNets) {
             String state = "UNKNOWN";
             for (com.goeum.bonusglass.partb.circuit.CircuitDefinition.ElectricalConstraint c : e.satisfied)
@@ -1192,13 +1266,15 @@ public class MainActivity extends AppCompatActivity {
                     : state.startsWith("LOOKS WRONG") ? "✕ " : "○ ").append(net.label).append(" · ")
                     .append(state).append('\n');
             progressWords.add(net.label + " " + state);
+            states.put(net.id, state);
         }
-        java.util.Map<String, String> states = new java.util.HashMap<>();
+        if (!states.equals(netStates)) slog("progress", "states", new java.util.TreeMap<>(states));
+        netStates = states;
         connectionProgress = "connection progress (DONE = "
                 + (gameCircuit ? "proven by the Arduino; DONE (screen on) = the camera sees the display lit, which proves its power, SDA and SCL" : "seen by the camera")
                 + ", SEEN BY AI / LOOKS WRONG (AI) = your own earlier judgment from the photo"
                 + ", UNKNOWN = not proven yet, NOT YET = seen missing): " + String.join(", ", progressWords);
-        circuitGraphSummary.setText(text.toString().trim());
+        circuitGraphSummary.setText(withFootnote(text.toString().trim(), sources));
 
         updateDetectedList(jumpers, led != null, button != null,
                 seen.positiveRailHole != null || aiChecked.contains("plus5v"),
@@ -1208,9 +1284,7 @@ public class MainActivity extends AppCompatActivity {
     /** Lines for the overlay: each side's red printed line, and its two rail rows marked + and -. */
     private BoardTrackingOverlayView.RailGuides railGuides(BreadboardLattice lattice,
                                                            PowerLeadDetector.Stripes stripes) {
-            states.put(net.id, state);
         if (lattice == null || stripes == null) return null;
-        netStates = states;
         List<Float> lines = new ArrayList<>();
         List<String> labels = new ArrayList<>();
         List<Integer> colors = new ArrayList<>();
@@ -1278,8 +1352,8 @@ public class MainActivity extends AppCompatActivity {
         labelsFlipNoticed = true;
         Log.i("PowerDetector", "red rail lines say the hole labels are turned around");
         runOnUiThread(() -> {
-            assistantMessage.setText("Assistant · The hole labels look turned around. "
-                    + "Tap \"Hole labels\" to fix them.");
+            assistantMessage.setText("B·BOT · Looks like the hole labels are turned around. "
+                    + "Tap \"Labels\" to flip them.");
             boardTrackingOverlay.setNotice("Hole labels look turned around");
         });
     }
@@ -1299,15 +1373,36 @@ public class MainActivity extends AppCompatActivity {
             positiveSteady = steady(positiveMemory.current(), power.positive, positiveSteady);
             positiveMemory.update(power.positive, gridFitted);
             positivePinned = positiveSteady >= PIN_SIGHTINGS;
+        } else {
+            positiveElsewhere = movePin(positiveMemory, positiveElsewhere, power.positive);
         }
         if (!groundPinned) {
             groundSteady = steady(groundMemory.current(), power.ground, groundSteady);
             groundMemory.update(power.ground, gridFitted);
             groundPinned = groundSteady >= PIN_SIGHTINGS;
+        } else {
+            groundElsewhere = movePin(groundMemory, groundElsewhere, power.ground);
         }
         jumperMemory.update(jumpers, gridFitted);
         ledMemory.update(parts.led, gridFitted);
         buttonMemory.update(parts.buttons, gridFitted);
+    }
+
+    /**
+     * A lead pinned while a hand was still plugging it in sits elsewhere: once it is read steadily
+     * in one other place, it moves there.
+     */
+    private static Elsewhere movePin(SightingMemory<PowerLeadDetector.Lead> memory, Elsewhere elsewhere,
+                                     PowerLeadDetector.Lead seen) {
+        PowerLeadDetector.Lead pin = memory.current();
+        if (seen == null || pin == null) return elsewhere;
+        if (steady(pin, seen, 1) > 1) return null;   // seen at the pin
+        int count = elsewhere == null ? 1 : steady(elsewhere.lead, seen, elsewhere.count);
+        if (count < MOVE_SIGHTINGS) return new Elsewhere(seen, count);
+        Log.i("PowerDetector", "lead moved from " + pin.railHole + " to " + seen.railHole);
+        memory.reset();
+        memory.update(seen, true);
+        return null;
     }
 
     /** Sightings in a row at about the same rail hole; a frame without the lead does not count. */
@@ -1362,21 +1457,38 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /**
+     * The parts a problem concerns, for the help ladder: the supply and the Arduino are left
+     * out, as nearly every connection touches them.
+     */
+    private String targetOf(java.util.Collection<TerminalRef> terminals, String problem) {
+        java.util.TreeSet<String> ids = new java.util.TreeSet<>();
+        for (TerminalRef t : terminals) {
+            for (ComponentDefinition c : activeCircuit.components) {
+                if (c.id.equals(t.componentId) && !"POWER_SOURCE".equals(c.type)
+                        && !"MICROCONTROLLER".equals(c.type)) ids.add(c.id);
+            }
+        }
+        return ids.isEmpty() ? problem : String.join(",", ids);
+    }
+
+    /**
      * Finds the problem the learner faces now, climbs the help ladder, and places the yellow
      * box: wide at level 2 ("look around here"), tight from level 3. Runs on the tracking thread.
      */
     private void updateHint(BreadboardLattice lattice, long now) {
-        String problem = null;
+        String problem = null, target = null;   // the exact error, and the parts it concerns
         List<double[]> points = new ArrayList<>();
         com.goeum.bonusglass.partb.evaluation.CircuitEvaluation e = latestEvaluation;
         if (e != null && !e.incorrect.isEmpty()) {
             com.goeum.bonusglass.partb.evaluation.CircuitEvaluation.IncorrectConnection wrong = e.incorrect.get(0);
             problem = "wrong connection " + wrong.referenceNetIds;
+            target = targetOf(wrong.terminals, problem);
             for (com.goeum.bonusglass.partb.circuit.TerminalRef t : wrong.terminals) {
                 addComponentPoints(t.componentId, lattice, points);
             }
         } else if (circuitHasOled && arduinoReporting && screenState() == com.goeum.bonusglass.partb.vision.OledScreenDetector.State.DARK) {
             problem = "display stays dark";
+            target = "display";
             double[] glass = latestOledBox;
             if (glass != null) {
                 // The glass and the wires to its pins, rail to rail.
@@ -1385,6 +1497,7 @@ public class MainActivity extends AppCompatActivity {
             }
         } else if (arduinoReporting && buttonCheck.problem() != null) {
             problem = buttonCheck.problem();
+            target = "buttons";
             for (ComponentDefinition c : activeCircuit.components) {
                 if ("PUSH_BUTTON".equals(c.type)) {   // one id covers every button seen
                     addComponentPoints(c.id, lattice, points);
@@ -1398,12 +1511,32 @@ public class MainActivity extends AppCompatActivity {
                 || !jumperMemory.all().isEmpty() || !buttonMemory.all().isEmpty())) {
             com.goeum.bonusglass.partb.circuit.CircuitDefinition.ElectricalConstraint next = e.missing.get(0);
             problem = "missing connection " + next.id;
+            target = targetOf(next.terminals, problem);
             for (com.goeum.bonusglass.partb.circuit.TerminalRef t : next.terminals) {
                 addComponentPoints(t.componentId, lattice, points);
             }
         }
         boolean working = lastHandsActiveMs >= 0 && now - lastHandsActiveMs < HANDS_RECENT_MS;
-        int level = hintLadder.update(problem, working, now);
+        // Head moves and hands give a few odd readings: the problem changes only once the new
+        // reading has held for a while with the hands away.
+        String reading = String.valueOf(problem), held = hintLadder.problem();
+        if (!reading.equals(readingProblem)) {
+            readingProblem = reading;
+            readingSinceMs = now;
+        }
+        boolean settled = now - readingSinceMs >= PROBLEM_SETTLE_MS;
+        if (held != null && !held.equals(problem) && (working || !settled)) {
+            problem = held;
+            target = hintLadder.target();
+            points.clear();   // they belong to the new reading
+        }
+        int level = hintLadder.update(target, problem, working, settled, now);
+        com.goeum.bonusglass.partb.scaffolding.HintLadder.Attempt attempt = hintLadder.takeAttempt();
+        if (attempt != null) {
+            slog("attempt", "target", attempt.target, "problem_before", attempt.before,
+                    "problem_after", attempt.after, "result", attempt.result, "level", level);
+        }
+        noteLevel(level, problem, attempt != null && "failed".equals(attempt.result) ? "attempt" : null);
         if ("display stays dark".equals(problem) && !problem.equals(hintProblem)
                 && (positivePinned || groundPinned)) {
             Log.i("PowerDetector", "screen dark: checking the supply leads again");
@@ -1411,10 +1544,19 @@ public class MainActivity extends AppCompatActivity {
             groundPinned = false;
             positiveSteady = 0;
             groundSteady = 0;
+            positiveElsewhere = null;
+            groundElsewhere = null;
         }
         hintProblem = problem;
         hintLevel = level;
-        double[] pointed = now < aiBoxUntilMs ? aiBox : null;
+        double[] raw = now < aiBoxUntilMs ? aiBox : null;
+        double[] pointed = com.goeum.bonusglass.partb.scaffolding.LevelGate.aiBox(raw, aiBoxKind, level, enforce, aiBoxes);
+        String act = raw == null ? null : com.goeum.bonusglass.partb.scaffolding.LevelGate.action(raw, pointed, aiBoxes);
+        if (!java.util.Objects.equals(act, aiBoxAction)) {
+            aiBoxAction = act;
+            if (act != null) slog("ai_box", "action", act, "kind", aiBoxKind, "level", level,
+                    "reason", aiBoxes ? "level" : "condition");
+        }
         double[] box = null;
         if (!points.isEmpty()) {
             box = new double[]{1e9, 1e9, -1e9, -1e9};
@@ -1450,9 +1592,12 @@ public class MainActivity extends AppCompatActivity {
         if ((corners == null) != (hintFrameCorners == null)) {
             Log.i("Scaffolding", (corners == null ? "box off" : "box on")
                     + (working ? " (hands on the board)" : lattice == null ? " (no grid)" : ""));
+            slog("hint_box", "on", corners != null, "level", level, "problem", problem,
+                    "why", working ? "hands" : lattice == null ? "no_grid" : null);
         }
         hintFrameCorners = corners;
         boardTrackingOverlay.setHint(corners);
+        bbot.follow(corners);
         if (problem != null) {
             Log.i("Scaffolding", "level " + level + " | " + problem + (corners == null ? ""
                     : String.format(Locale.US, " | box center %.2f,%.2f",
@@ -1464,8 +1609,10 @@ public class MainActivity extends AppCompatActivity {
     private void clearStaleHint(long now) {
         if (hintFrameCorners == null || now - lastHintFitMs < HINT_HOLD_MS) return;
         Log.i("Scaffolding", "box off (board not tracked)");
+        slog("hint_box", "on", false, "why", "not_tracked");
         hintFrameCorners = null;
         boardTrackingOverlay.setHint(null);
+        bbot.follow(null);
     }
 
     /** Where a part of the circuit was seen, as lattice points; nothing for parts off the board. */
@@ -1552,12 +1699,15 @@ public class MainActivity extends AppCompatActivity {
         groundPinned = false;
         positiveSteady = 0;
         groundSteady = 0;
+        positiveElsewhere = null;
+        groundElsewhere = null;
         jumperMemory.reset();
         ledMemory.reset();
         buttonMemory.reset();
         oledDetector.reset();
         latestOled = com.goeum.bonusglass.partb.vision.OledScreenDetector.State.NOT_SEEN;
         hintLadder.reset();
+        noteLevel(0, null, "reset");
         stallWatch.reset();
         hintLevel = 0;
         hintProblem = null;
@@ -1622,19 +1772,18 @@ public class MainActivity extends AppCompatActivity {
         lastTrackingAnnouncementMs = now;
 
         if (state == BoardTrackingResult.State.TRACKING) {
-            assistantMessage.setText("Assistant · Board tracked. Electrical connections remain "
-                    + "UNKNOWN until wire endpoints are recognized.");
-            String message = "I can see the breadboard. You may begin assembling the circuit "
-                    + "in any valid order.";
+            assistantMessage.setText("B·BOT · I can see your board! Connections stay "
+                    + "UNKNOWN until I spot where the wires go.");
+            String message = "I can see your breadboard! Start wherever you like.";
             if (agent == null) {
                 narrator.speak("board-tracked", message);
                 sendAgentGuidance(2, message);
             }
         } else if (state == BoardTrackingResult.State.LOW_CONFIDENCE) {
-            assistantMessage.setText("Assistant · Keep the board fully visible and reduce motion.");
+            assistantMessage.setText("B·BOT · Try to keep the whole board in view and hold still.");
             sendAgentGuidance(1, "Hold the board steady");
         } else {
-            assistantMessage.setText("Assistant · I lost the board. Bring it back into view.");
+            assistantMessage.setText("B·BOT · Oops, I lost the board. Can you bring it back into view?");
             sendAgentGuidance(3, "Breadboard not visible");
         }
     }
@@ -1647,30 +1796,39 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void answerCircuitQuestion() {
+    /** @param source "typed", "phone_mic" or "glasses" */
+    private void answerCircuitQuestion(String source) {
         String question = assistantInput.getText().toString().trim();
         if (question.isEmpty()) return;
         AssemblyAgent currentAgent = agent;
         if (currentAgent != null) {
-            assistantMessage.setText("Assistant · Let me look at your board…");
+            assistantMessage.setText("B·BOT · Let me look at your board…");
             assistantInput.setText("");
-            // Asking about the current problem is a request for more help.
-            hintLevel = hintLadder.askedForHelp(SystemClock.elapsedRealtime());
-            reportedHintLevel = hintLevel;   // the answer gives this level's help
+            long now = SystemClock.elapsedRealtime();
+            // Answering the bot's question is not a request; asking about the problem is.
+            String answering = pendingQuestion.answers(question, now);
+            if (answering == null) {
+                hintLevel = hintLadder.askedForHelp(now, com.goeum.bonusglass.partb.scaffolding.LevelGate.helpStep(enforce));
+                reportedHintLevel = hintLevel;   // the answer gives this level's help
+                noteLevel(hintLevel, hintLadder.problem(), "asked");
+            }
+            slog("utterance", "text", question, "source", source,
+                    "counted", answering != null ? "answer" : "help_request", "answering", answering,
+                    "level", hintLevel);
             narrator.interrupt();
-            currentAgent.ask(question);
+            currentAgent.ask(question, answering);
             return;
         }
         BoardTrackingResult tracking = latestTrackingResult;
         if (tracking == null || !tracking.hasReliablePose()) {
-            String answer = "I cannot evaluate the circuit because the board is not tracked reliably.";
-            assistantMessage.setText("Assistant · " + answer);
+            String answer = "I can't check the circuit yet, I don't have a good view of the board.";
+            assistantMessage.setText("B·BOT · " + answer);
             narrator.speak("answer-" + System.nanoTime(), answer, true);
         } else {
-            String answer = "The board is tracked, but all "
-                    + activeCircuit.requiredConnectionCount + " required electrical connections "
-                    + "are still unknown. I will not guess until wire endpoints are recognized.";
-            assistantMessage.setText("Assistant · " + answer);
+            String answer = "I can see the board, but I haven't spotted any of the "
+                    + activeCircuit.requiredConnectionCount + " connections yet. "
+                    + "I'd rather not guess until I see where the wires go.";
+            assistantMessage.setText("B·BOT · " + answer);
             narrator.speak("answer-" + System.nanoTime(), answer, true);
         }
         assistantInput.setText("");
@@ -1757,7 +1915,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void startCalibration() {
         if (glassesDisplay == null || latestTrackingResult == null) {
-            assistantMessage.setText("Assistant · Connect to the glasses video first.");
+            assistantMessage.setText("B·BOT · Connect the glasses video first, then I can help.");
             return;
         }
         calibrationEye = 0;
@@ -1849,12 +2007,12 @@ public class MainActivity extends AppCompatActivity {
         GlassesDisplayClient display = glassesDisplay;
         if (display != null) display.hideCross();
         if (completed) {
-            assistantMessage.setText("Assistant · Glasses aligned. The green outline should now "
-                    + "sit on the real board.");
-            narrator.speak("calibration-done", "Done. The green outline should now sit on your board.", true);
+            assistantMessage.setText("B·BOT · Nice, the glasses are aligned! The green outline "
+                    + "should sit right on your board now.");
+            narrator.speak("calibration-done", "Nice! The green outline should sit right on your board now.", true);
         } else {
             loadCalibration();
-            assistantMessage.setText("Assistant · Alignment cancelled.");
+            assistantMessage.setText("B·BOT · Okay, I stopped the alignment.");
         }
     }
 
@@ -1868,12 +2026,11 @@ public class MainActivity extends AppCompatActivity {
         DisplayCalibration left = eyeCalibrations[0], right = eyeCalibrations[1];
         String url = snapshotUrl;
         if (left == null || right == null || url == null) {
-            assistantMessage.setText("Assistant · Connect and align the glasses first "
-                    + "(Align glasses with the real board).");
+            assistantMessage.setText("B·BOT · Connect the glasses and tap Align first.");
             return;
         }
         String base = url.substring(0, url.lastIndexOf('/'));
-        assistantMessage.setText("Assistant · Fitting the camera to the glasses screen…");
+        assistantMessage.setText("B·BOT · Fitting the camera to the glasses screen, one sec…");
         new Thread(() -> {
             try {
                 // Current window: "zoom=2.00 down=1.00 right=0.10"
@@ -1919,13 +2076,13 @@ public class MainActivity extends AppCompatActivity {
                 Log.i("FitCamera", message + String.format(Locale.US, " down=%.2f right=%.2f",
                         newDown, newRight));
                 runOnUiThread(() -> {
-                    assistantMessage.setText("Assistant · " + message);
-                    narrator.speak("fit-camera-" + System.nanoTime(), "Camera fitted to the glasses screen.", true);
+                    assistantMessage.setText("B·BOT · " + message);
+                    narrator.speak("fit-camera-" + System.nanoTime(), "Done, the camera now matches the glasses screen.", true);
                 });
             } catch (Exception error) {
                 Log.w("FitCamera", "Could not fit the camera", error);
                 runOnUiThread(() -> assistantMessage.setText(
-                        "Assistant · Couldn't reach the glasses to change the camera."));
+                        "B·BOT · Hmm, I couldn't reach the glasses to change the camera."));
             }
         }, "fit-camera").start();
     }
@@ -2019,6 +2176,8 @@ public class MainActivity extends AppCompatActivity {
                 aiLookKind = kind;
                 if (box != null && kind != null) {
                     aiBox = box;
+                    aiBoxKind = kind;
+                    aiBoxAction = null;   // a new look is logged again
                     aiBoxUntilMs = SystemClock.elapsedRealtime() + AI_BOX_MS;
                 } else if (kind == null) {
                     aiBoxUntilMs = 0;   // nothing to point at any more
@@ -2050,7 +2209,28 @@ public class MainActivity extends AppCompatActivity {
                 });
             }
             @Override public void onError(String message) {
-                runOnUiThread(() -> assistantMessage.setText("Assistant · " + message));
+                slog("model_error", "text", message);
+                runOnUiThread(() -> assistantMessage.setText("B·BOT · " + message));
+            }
+            @Override public void onTurn(String kind, String trigger, org.json.JSONObject reply) {
+                org.json.JSONObject look = reply.optJSONObject("look");
+                org.json.JSONArray holes = look == null ? null : look.optJSONArray("holes");
+                List<String> holeList = new ArrayList<>();
+                for (int i = 0; holes != null && i < holes.length(); i++) holeList.add(holes.optString(i));
+                AssemblyAgent a = agent;
+                slog("model_turn", "kind", kind, "trigger", trigger,
+                        "speak", reply.isNull("speak") ? null : reply.optString("speak", null),
+                        "look_kind", look == null || look.isNull("kind") ? null : look.optString("kind", null),
+                        "holes", holeList, "filtered", reply.isNull("filtered") ? null : reply.optString("filtered", null),
+                        "server_session", a == null ? null : a.serverSession());
+            }
+            @Override public void addHelpState(org.json.JSONObject turn) throws org.json.JSONException {
+                // The server keeps the reply within this level; the line is what it says instead.
+                int level = hintLevel;
+                turn.put("help", new org.json.JSONObject().put("level", level)
+                        .put("problem", hintProblem == null ? org.json.JSONObject.NULL : hintProblem)
+                        .put("line", level >= 1 && level <= 3 ? levelLine(level) : org.json.JSONObject.NULL)
+                        .put("enforce", enforce));
             }
             @Override public void onBusyChanged(boolean busy) { }
         });
@@ -2088,11 +2268,16 @@ public class MainActivity extends AppCompatActivity {
         int level = hintLevel;
         AssemblyAgent agentNow = agent;
         if (level < reportedHintLevel) {
+            // The problem behind the hint changed or went away: the hint no longer fits.
+            if (reportedHintLevel >= 1) sayChangeSeen();
             reportedHintLevel = level;
         } else if (level > reportedHintLevel) {
             if (level <= com.goeum.bonusglass.partb.scaffolding.HintLadder.LAST_FIXED_LEVEL) {
                 speakFixedHint(level);
                 reportedHintLevel = level;
+                // The fixed hints are used up while building alone: offer the step-by-step guide.
+                if (level == com.goeum.bonusglass.partb.scaffolding.HintLadder.LAST_FIXED_LEVEL
+                        && buildGuide != null) runOnUiThread(buildGuide::offerGuide);
             } else if (agentNow != null && agentNow.canObserve()) {
                 trigger = "hint_level";
                 reportedHintLevel = level;
@@ -2189,6 +2374,7 @@ public class MainActivity extends AppCompatActivity {
                             if (press.getLong("id") <= lastPress) continue;
                             lastPress = press.getLong("id");
                             Log.i("Scaffolding", "button check: press on " + press.getString("pin"));
+                            slog("button_press", "pin", press.getString("pin"));
                             sayButtonCheck(buttonCheck.onPress(press.getString("pin")));
                         }
                     }
@@ -2207,9 +2393,10 @@ public class MainActivity extends AppCompatActivity {
     private void sayButtonCheck(String line) {
         if (line == null) return;
         Log.i("Scaffolding", "button check: " + line);
+        slog("button_check", "text", line);
         sendAgentGuidance(1, line);
         runOnUiThread(() -> {
-            assistantMessage.setText("Assistant · " + line);
+            assistantMessage.setText("B·BOT · " + line);
             narrator.speak("button-check-" + System.nanoTime(), line, true);
         });
     }
@@ -2217,6 +2404,7 @@ public class MainActivity extends AppCompatActivity {
     private void sayOfferOfHelp() {
         String line = "Need a hand?";
         Log.i("Scaffolding", "offer of help after a long pause");
+        slog("offer", "text", line);
         sendAgentGuidance(1, com.goeum.bonusglass.ui.QuestionCue.glassesNote(line));
         runOnUiThread(() -> {
             assistantMessage.setText(com.goeum.bonusglass.ui.QuestionCue.phoneLine(line));
@@ -2226,16 +2414,37 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    /** Help levels 1 to 3 are fixed sentences, so they cost no model call. */
-    private void speakFixedHint(int level) {
-        boolean hasBox = hintBox != null;
+    private void sayChangeSeen() {
+        String line = "Oh, something changed. Let me take a look.";
+        Log.i("Scaffolding", "hint dropped: the board changed");
+        slog("hint_dropped", "text", line, "from_level", reportedHintLevel);
+        pendingQuestion.clear();   // the hint's question no longer fits
+        sendAgentGuidance(0, "Looking again");
+        runOnUiThread(() -> {
+            narrator.interrupt();
+            assistantMessage.setText("B·BOT · " + line);
+            narrator.speak("change-" + System.nanoTime(), line, true);
+        });
+    }
+
+    /** The fixed sentence for a help level 1-3, or null. */
+    private String levelLine(int level) {
         // Power wires ticked only with the assistant's eyes are the first suspect; no new look.
         String recheck = com.goeum.bonusglass.partb.scaffolding.HintLadder.powerRecheck(hintProblem, level,
                 aiChecked.contains("plus5v") || aiChecked.contains("gnd"));
-        String line = recheck != null ? recheck
-                : com.goeum.bonusglass.partb.scaffolding.HintLadder.spoken(hintProblem, level, hasBox);
+        return recheck != null ? recheck
+                : com.goeum.bonusglass.partb.scaffolding.HintLadder.spoken(hintProblem, level, hintBox != null);
+    }
+
+    /** Help levels 1 to 3 are fixed sentences, so they cost no model call. */
+    private void speakFixedHint(int level) {
+        boolean hasBox = hintBox != null;
+        String recheck = com.goeum.bonusglass.partb.scaffolding.HintLadder.powerRecheck(hintProblem, level,
+                aiChecked.contains("plus5v") || aiChecked.contains("gnd"));
+        String line = levelLine(level);
         if (line == null) return;
         Log.i("Scaffolding", "fixed hint at level " + level + ": " + line);
+        slog("hint_line", "level", level, "problem", hintProblem, "text", line, "box", hasBox);
         String questionNote = com.goeum.bonusglass.ui.QuestionCue.glassesNote(line);
         sendAgentGuidance(level, questionNote != null ? questionNote : recheck != null
                 ? com.goeum.bonusglass.partb.scaffolding.HintLadder.POWER_RECHECK_NOTE
@@ -2299,9 +2508,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateBoardOrientationLabel() {
-        boardOrientationButton.setText(boardTurnedAround
-                ? "Hole labels: setting B (tap if A1 is at the wrong corner)"
-                : "Hole labels: setting A (tap if A1 is at the wrong corner)");
+        boardOrientationButton.setText(boardTurnedAround ? "Labels B" : "Labels A");
     }
 
     private static float[] landmarks(BreadboardLattice lattice) {
@@ -2424,7 +2631,7 @@ public class MainActivity extends AppCompatActivity {
                 if (listeningForAnswer) {
                     assistantMessage.setText(lineBeforeListening + "\n🎤 Listening for your answer…");
                 } else {
-                    assistantMessage.setText("Assistant · Listening for your question…");
+                    assistantMessage.setText("B·BOT · I'm listening…");
                 }
             }
             @Override public void onResults(Bundle results) {
@@ -2444,7 +2651,7 @@ public class MainActivity extends AppCompatActivity {
                 endVoiceQuestion(asked);
                 if (asked) {
                     assistantInput.setText(matches.get(0));
-                    answerCircuitQuestion();
+                    answerCircuitQuestion("phone_mic");
                 }
             }
             @Override public void onError(int error) {
@@ -2458,7 +2665,7 @@ public class MainActivity extends AppCompatActivity {
                     assistantMessage.setText(lineBeforeListening);
                     return;
                 }
-                assistantMessage.setText("Assistant · I could not understand that. Please try again.");
+                assistantMessage.setText("B·BOT · I could not understand that. Please try again.");
             }
             @Override public void onBeginningOfSpeech() { speechBegan = true; }
             @Override public void onRmsChanged(float rmsdB) { }
@@ -2488,7 +2695,54 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void noteQuestion(String key, String line) {
-        awaitingAnswerKey = com.goeum.bonusglass.ui.QuestionCue.question(line) != null ? key : null;
+        String q = com.goeum.bonusglass.ui.QuestionCue.question(line);
+        awaitingAnswerKey = q != null ? key : null;
+        pendingQuestion.asked(q, SystemClock.elapsedRealtime());
+        if (q != null) slog("question", "text", q, "pending", pendingQuestion.pending());
+    }
+
+    private void slog(String type, Object... fields) {
+        com.goeum.bonusglass.partb.session.SessionLog log = sessionLog;
+        if (log != null) log.event(type, fields);
+    }
+
+    /** Logs a new problem or help level; cause null means the ladder's own update. */
+    private void noteLevel(int level, String problem, String cause) {
+        synchronized (levelLock) {
+            boolean same = java.util.Objects.equals(problem, loggedProblem);
+            if (!same) slog("problem", "problem", problem, "was", loggedProblem);
+            if (level != loggedLevel) {
+                slog("level", "level", level, "from", loggedLevel, "problem", problem, "cause",
+                        cause != null ? cause : problem == null ? "solved" : same ? "time" : "problem_changed");
+            }
+            loggedProblem = problem;
+            loggedLevel = level;
+        }
+    }
+
+    private void startSessionLog(CircuitDefinition circuit) {
+        String extra = getIntent().getStringExtra(
+                com.goeum.bonusglass.partb.session.AssemblySessionConfig.EXTRA_CONDITION);
+        if (extra != null && !extra.trim().isEmpty()) condition = extra.trim();
+        enforce = com.goeum.bonusglass.partb.scaffolding.LevelGate.enforced(condition);
+        Bundle extras = getIntent().getExtras();
+        aiBoxes = com.goeum.bonusglass.partb.session.AssemblySessionConfig.flag(extras == null ? null
+                : extras.get(com.goeum.bonusglass.partb.session.AssemblySessionConfig.EXTRA_AI_BOX));
+        aiEvents = com.goeum.bonusglass.partb.session.AssemblySessionConfig.flag(extras == null ? null
+                : extras.get(com.goeum.bonusglass.partb.session.AssemblySessionConfig.EXTRA_AI_EVENTS));
+        if (agent != null) agent.setEvents(aiEvents);
+        java.io.File dir = getExternalFilesDir("sessions");
+        if (dir == null) return;
+        String id = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new java.util.Date())
+                + "-" + Integer.toHexString(0x1000 + new java.util.Random().nextInt(0xf000));
+        sessionLog = new com.goeum.bonusglass.partb.session.SessionLog(new java.io.File(dir,
+                id + "_" + circuit.id + "_" + condition.replaceAll("[^A-Za-z0-9_-]", "")
+                + "_box-" + (aiBoxes ? "on" : "off") + "_events-" + (aiEvents ? "on" : "off") + ".jsonl"));
+        slog("session_start", "session_id", id, "circuit", circuit.id, "condition", condition, "enforce", enforce,
+                "ai_box", aiBoxes, "ai_events", aiEvents,
+                "app_version", BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")",
+                "demo_timing", isDemoOn());
+        Log.i("SessionLog", sessionLog.file().getAbsolutePath());
     }
 
     private void listenForAnswer() {
@@ -2546,7 +2800,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateAnswerModeLabel() {
-        answerModeButton.setText(answersAuto() ? "Answer: auto" : "Answer: tap");
+        answerModeButton.setText(answersAuto() ? "Auto" : "Tap");
     }
 
     private void startTapToTalkLoop(com.goeum.bonusglass.agent.GlassesVoice voice, int session) {
@@ -2583,7 +2837,7 @@ public class MainActivity extends AppCompatActivity {
         if (!accepted) return true;
         runOnUiThread(() -> {
             assistantInput.setText(heard.text);
-            answerCircuitQuestion();
+            answerCircuitQuestion("glasses");
         });
         return true;
     }
@@ -2605,6 +2859,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void sendAgentGuidance(int level, String message) {
+        glassesLine = message;
+        if (bbot != null) bbot.say(level, message);   // the phone video shows what the glasses show
         GlassesDisplayClient display = glassesDisplay;
         if (display != null) display.showGuidance(level, message);
     }
@@ -2619,23 +2875,37 @@ public class MainActivity extends AppCompatActivity {
         hintLadder.setTiming(on ? DEMO_FIRST_HINT_MS : com.goeum.bonusglass.partb.scaffolding.HintLadder.FIRST_STEP_MS,
                 on ? DEMO_NEXT_HINT_MS : com.goeum.bonusglass.partb.scaffolding.HintLadder.STEP_MS);
         stallWatch.setStallMs(on ? DEMO_STALL_MS : com.goeum.bonusglass.partb.scaffolding.StallWatch.STALL_MS);
-        demoModeButton.setText(on ? "Demo: on" : "Demo: off");
+        demoModeButton.setText("Demo");
+        demoModeButton.setAlpha(on ? 1f : .5f);
+        slog("timing", "demo", on);
     }
 
     private void updateVoiceMuteLabel() {
-        voiceMuteButton.setText(narrator.isMuted() ? "Unmute" : "Mute");
+        boolean muted = narrator.isMuted();
+        voiceMuteButton.setText(muted ? "Muted" : "Sound");
+        ((com.google.android.material.button.MaterialButton) voiceMuteButton).setIconResource(muted
+                ? android.R.drawable.ic_lock_silent_mode : android.R.drawable.ic_lock_silent_mode_off);
     }
 
     private void startDashboard() {
         try {
             dashboardServer = new ResearchDashboardServer();
             dashboardServer.start();
-            dashboardAddress.setText("Live graph · " + dashboardServer.address());
+            showDashboardAddress();
             updateDashboard();
         } catch (Exception error) {
-            dashboardAddress.setText("Live graph unavailable · port 8090 is busy");
+            dashboardAddress.setText("Graph off · 8090 busy");
             Log.w("ResearchDashboard", "Unable to start dashboard", error);
         }
+    }
+
+    /** The phone's address changes with the network (school Wi-Fi, hotspot): keep the link current. */
+    private void showDashboardAddress() {
+        ResearchDashboardServer server = dashboardServer;
+        if (server == null || isFinishing()) return;
+        String text = "Graph " + server.address();
+        if (!text.contentEquals(dashboardAddress.getText())) dashboardAddress.setText(text);
+        dashboardAddress.postDelayed(this::showDashboardAddress, 5_000);
     }
 
     private void updateDashboard() {
@@ -2665,10 +2935,10 @@ public class MainActivity extends AppCompatActivity {
             root.put("assistant", assistantMessage == null ? "Waiting for session state."
                     : assistantMessage.getText().toString().replaceFirst("^Assistant( asks)? · ", ""));
             root.put("glasses", glassesLine);
+            root.put("buildMode", buildGuide == null ? "none" : buildGuide.mode());
 
             JSONArray nodes = new JSONArray();
             for (ComponentDefinition component : circuit.components) {
-        glassesLine = message;
                 for (TerminalDefinition terminal : component.terminals) {
                     JSONObject node = new JSONObject();
                     node.put("id", component.id + "." + terminal.id);
@@ -2682,7 +2952,14 @@ public class MainActivity extends AppCompatActivity {
 
             JSONArray edges = new JSONArray();
             JSONArray nets = new JSONArray();
+            java.util.Map<String, String> states = netStates;
+            int done = 0;
             for (ReferenceNet net : circuit.referenceNets) {
+                String detail = states.containsKey(net.id) ? states.get(net.id) : "UNKNOWN";
+                String state = detail.startsWith("DONE") ? "CORRECT"
+                        : detail.startsWith("LOOKS WRONG") ? "INCORRECT"
+                        : detail.equals("SEEN BY AI") ? "SEEN" : "UNKNOWN";
+                if (state.equals("CORRECT") || state.equals("SEEN")) done++;
                 JSONObject netJson = new JSONObject();
                 netJson.put("id", net.id);
                 netJson.put("label", net.label);
@@ -2706,6 +2983,8 @@ public class MainActivity extends AppCompatActivity {
             }
             root.put("nets", nets);
             root.put("edges", edges);
+            root.put("coverage", circuit.referenceNets.isEmpty() ? 0
+                    : done / (double) circuit.referenceNets.size());
             server.update(root.toString());
         } catch (Exception error) {
             Log.w("ResearchDashboard", "Unable to serialize dashboard state", error);
@@ -2723,6 +3002,11 @@ public class MainActivity extends AppCompatActivity {
         agent = null;
         if (currentAgent != null) currentAgent.shutdown();
         narrator.shutdown();
+        com.goeum.bonusglass.partb.session.SessionLog log = sessionLog;
+        if (log != null) {
+            slog("session_end");
+            log.shutdown();
+        }
         if (dashboardServer != null) {
             dashboardServer.close();
             dashboardServer = null;
@@ -2747,14 +3031,7 @@ public class MainActivity extends AppCompatActivity {
                 android.view.ViewGroup.LayoutParams params = box.getLayoutParams();
                 params.height = fullHeight;
                 box.setLayoutParams(params);
-            java.util.Map<String, String> states = netStates;
-            int done = 0;
                 box.post(() -> configureVideoTransform(videoWidth, videoHeight, rotation));
-                String detail = states.containsKey(net.id) ? states.get(net.id) : "UNKNOWN";
-                String state = detail.startsWith("DONE") ? "CORRECT"
-                        : detail.startsWith("LOOKS WRONG") ? "INCORRECT"
-                        : detail.equals("SEEN BY AI") ? "SEEN" : "UNKNOWN";
-                if (state.equals("CORRECT") || state.equals("SEEN")) done++;
                 return;
             }
             float targetScale = Math.max(viewWidth / rotatedWidth, viewHeight / rotatedHeight);
@@ -2768,6 +3045,7 @@ public class MainActivity extends AppCompatActivity {
             transform.postRotate(rotation, centerX, centerY);
             videoTexture.setTransform(transform);
             boardTrackingOverlay.setVideoTransform(transform);
+            bbot.setVideoTransform(transform);
 
             Log.i("VideoTransform", "video=" + videoWidth + "x" + videoHeight
                     + " view=" + viewWidth + "x" + viewHeight
@@ -2776,5 +3054,3 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 }
-            root.put("coverage", circuit.referenceNets.isEmpty() ? 0
-                    : done / (double) circuit.referenceNets.size());

@@ -9,6 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("ARDUINO_LINK", "off")
 
 import backends
+import level_gate
 import prompt
 import server
 import speech
@@ -103,7 +104,7 @@ class SpeechTest(unittest.TestCase):
 
     def test_statements_are_left_alone(self):
         ssml = speech.azure_ssml("The display is lit <now>.", voice="v")
-        self.assertNotIn("prosody", ssml)
+        self.assertNotIn("pitch", ssml)
         self.assertIn("&lt;now&gt;", ssml)
 
     def test_short_question_lifts_its_last_word(self):
@@ -210,6 +211,131 @@ class OpenAIBackendTest(unittest.TestCase):
             "reply": {"speak": None, "progress": None},
         }], {"kind": "user", "text": "Now", "snapshot": {}})
         self.assertEqual(2, len(items))
+
+
+class AnswerTurnTest(unittest.TestCase):
+    def test_an_answer_is_marked_for_the_model(self):
+        text = backends.Backend.turn_text({"kind": "user", "text": "E14", "snapshot": {},
+                                           "answer_to": "Is it in E14 or E15?"})
+        self.assertTrue(text.startswith('Learner, answering your question "Is it in E14 or E15?": E14'))
+        self.assertTrue(backends.Backend.turn_text(
+            {"kind": "user", "text": "Why?", "snapshot": {}}).startswith("Learner: Why?"))
+
+    def test_prompt_says_an_answer_keeps_the_level(self):
+        self.assertIn("answering your question is not a request for help", prompt.build_system_prompt({}))
+
+    def test_session_log_appends_turns(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder, patch.object(server, "LOG_DIR", folder):
+            server.append_log("abc", {"type": "turn", "text": "E14"})
+            server.append_log("abc", {"type": "turn", "text": "Why?"})
+            with open(os.path.join(folder, "abc.jsonl")) as file:
+                lines = [json.loads(line) for line in file]
+        self.assertEqual(["E14", "Why?"], [line["text"] for line in lines])
+        self.assertEqual("abc", lines[0]["session_id"])
+
+
+def help_turn(kind, level, problem="missing connection required_power", enforce=True, trigger="user_question"):
+    return {"kind": kind, "text": "help", "snapshot": {"trigger": trigger},
+            "help": {"level": level, "problem": problem, "enforce": enforce,
+                     "line": f"fixed line {level}" if 1 <= level <= 3 else None}}
+
+
+def spoken(text, turn):
+    return level_gate.gate({"speak": text, "progress": None, "glasses": None, "look": None}, turn)
+
+
+class LevelGateTest(unittest.TestCase):
+    def test_hole_names_below_level_three_hear_the_fixed_line(self):
+        reply, rule = spoken("Check the wire in E14.", help_turn("user", 2))
+        self.assertEqual(("fixed line 2", "hole"), (reply["speak"], rule))
+
+    def test_rails_and_pins_count_too(self):
+        self.assertEqual("rail", spoken("Is it on the + rail?", help_turn("user", 1))[1])
+        self.assertEqual("rail", spoken("Look at RA1.", help_turn("user", 1))[1])
+        self.assertEqual("pin", spoken("Which wire goes to pin 2?", help_turn("user", 2))[1])
+
+    def test_level_three_names_spots_but_not_the_fix(self):
+        self.assertIsNone(spoken("Check the wire ends in E14 and E15.", help_turn("user", 3))[1])
+        reply, rule = spoken("Move it to E15.", help_turn("user", 3))
+        self.assertEqual(("fixed line 3", "fix"), (reply["speak"], rule))
+        self.assertEqual("fix", spoken("Plug the red wire into the other row.", help_turn("user", 3))[1])
+
+    def test_level_four_and_direct_are_free(self):
+        self.assertIsNone(spoken("Move the red wire to E15.", help_turn("user", 4))[1])
+        self.assertIsNone(spoken("Move the red wire to E15.", help_turn("user", 1, enforce=False))[1])
+
+    def test_no_open_problem_holds_the_level_one_two_rule(self):
+        reply, rule = spoken("Move the red wire to E15.", help_turn("user", 0, problem=None))
+        self.assertEqual((level_gate.FALLBACK, "hole"), (reply["speak"], rule))
+        self.assertEqual("rail", spoken("It goes on the + rail.", help_turn("user", 0, problem=None))[1])
+        self.assertIsNone(spoken("An LED needs a resistor.", help_turn("user", 0, problem=None))[1])
+        self.assertIsNone(spoken("Move the red wire to E15.", help_turn("user", 0, problem=None, enforce=False))[1])
+
+    def test_no_open_problem_events_speak_unless_they_name_a_spot(self):
+        reply, rule = spoken("Nice start, the LED is in.", help_turn("event", 0, problem=None, trigger="hands_off"))
+        self.assertEqual(("Nice start, the LED is in.", None), (reply["speak"], rule))
+        reply, rule = level_gate.gate({"speak": "Put the red wire into E14.", "glasses": None, "look": None,
+                                       "progress": {"next_step": "Add the resistor"}},
+                                      help_turn("event", 0, problem=None, trigger="periodic"))
+        self.assertEqual((None, "", "event_hole,next_step"), (reply["speak"], reply["progress"]["next_step"], rule))
+        reply, rule = level_gate.gate({"speak": None, "glasses": None, "look": None,
+                                       "progress": {"next_step": "The resistor comes next"}},
+                                      help_turn("event", 0, problem=None, trigger="periodic"))
+        self.assertEqual(("The resistor comes next", None), (reply["progress"]["next_step"], rule))
+
+    def test_the_no_problem_rule_flips_off(self):
+        level_gate.NO_PROBLEM_RULE = False
+        try:
+            self.assertIsNone(spoken("Move the red wire to E15.", help_turn("user", 0, problem=None))[1])
+        finally:
+            level_gate.NO_PROBLEM_RULE = True
+
+    def test_leaky_dummy_at_level_zero(self):
+        backend = backends.DummyBackend("leaky")
+        turn = help_turn("user", 0, problem=None)
+        raw = server.normalize_reply(backend.respond("", [], turn), {"nets": [{"id": "required_power"}]})
+        reply, rule = level_gate.gate(raw, turn)
+        self.assertEqual(level_gate.FALLBACK, reply["speak"])
+        self.assertTrue(rule.startswith("hole"), rule)
+
+    def test_concepts_and_ordinary_words_pass(self):
+        for text in ["An LED needs a resistor to limit the current.",
+                     "SDA carries the data on the I2C bus, SCL the clock.",
+                     "Every part looks fine. Each LED has a long and a short leg.",
+                     "A push button joins its two sides while you press it.",
+                     "The switch closes the circuit."]:
+            self.assertIsNone(spoken(text, help_turn("user", 1))[1], text)
+
+    def test_events_stay_quiet_about_the_problem(self):
+        reply, rule = spoken("The red wire looks loose.", help_turn("event", 1, trigger="hands_off"))
+        self.assertEqual((None, "event_quiet"), (reply["speak"], rule))
+        self.assertEqual("event_hole", spoken("Something is off near E14.", help_turn("event", 2, trigger="periodic"))[1])
+        self.assertIsNone(spoken("I can see the breadboard.", help_turn("event", 1, trigger="board_found"))[1])
+        self.assertIsNone(spoken("Nice, the LED works now!", help_turn("event", 2, trigger="screen_lit"))[1])
+
+    def test_next_step_seen_and_glasses_are_held_too(self):
+        reply, rule = level_gate.gate({"speak": None, "glasses": {"message": "Red wire to E14", "level": 2},
+                                       "progress": {"completed": [], "incorrect": [], "next_step": "Add the red wire",
+                                                    "summary": ""},
+                                       "look": {"seen": "red wire in E14", "kind": "notice", "holes": ["E14"]}},
+                                      help_turn("event", 2, trigger="periodic"))
+        self.assertEqual("", reply["progress"]["next_step"])
+        self.assertEqual("", reply["look"]["seen"])
+        self.assertIsNone(reply["glasses"])
+        self.assertEqual("next_step,seen,glasses", rule)
+
+    def test_leaky_dummy_replies_are_filtered(self):
+        backend = backends.DummyBackend("leaky")
+        circuit = {"nets": [{"id": "required_power"}]}
+        turn = help_turn("user", 2)
+        reply, rule = level_gate.gate(server.normalize_reply(backend.respond("", [], turn), circuit), turn)
+        self.assertEqual(("fixed line 2", "hole,next_step,seen,glasses"), (reply["speak"], rule))
+        turn = help_turn("event", 3, trigger="hands_off")   # holes may be named at 3, the fix not
+        raw = server.normalize_reply(backend.respond("", [], turn), circuit)
+        reply, rule = level_gate.gate(raw, turn)
+        self.assertEqual((None, "event_fix", "red wire in E14"), (reply["speak"], rule, reply["look"]["seen"]))
+        self.assertIsNone(level_gate.gate(raw, help_turn("event", 4, trigger="hands_off"))[1])
 
 
 if __name__ == "__main__":

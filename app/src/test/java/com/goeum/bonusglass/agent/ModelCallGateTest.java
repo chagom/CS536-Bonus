@@ -69,4 +69,13 @@ public class ModelCallGateTest {
         firstLook();
         assertEquals("hint_level", gate.admit("hint_level", 1_000));
     }
+
+    @Test public void eventsOffNeverCallsTheModel() {
+        gate.setEvents(false);
+        gate.noteState("a", 0);
+        assertNull(gate.admit("board_found", 0));
+        assertNull(gate.admit(ModelCallGate.HINT_LEVEL, 60_000));
+        gate.noteState("b", 70_000);
+        assertNull(gate.admit("hands_off", 90_000));
+    }
 }

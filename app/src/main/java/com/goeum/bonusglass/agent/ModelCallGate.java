@@ -17,6 +17,12 @@ public final class ModelCallGate {
     private String sent;
     private long lastCallMs = -1;
     private String withheldScreenTrigger;
+    private boolean events = true;
+
+    /** Study condition: false keeps every automatic look from the model. */
+    public synchronized void setEvents(boolean on) {
+        events = on;
+    }
 
     /** The latest board reading; call it for every tracking sample. */
     public synchronized void noteState(String state, long nowMs) {
@@ -32,7 +38,7 @@ public final class ModelCallGate {
 
     /** @return the trigger to send the model, or null when this look should not call it */
     public synchronized String admit(String trigger, long nowMs) {
-        if (current == null) return null;
+        if (current == null || !events) return null;
         if (HINT_LEVEL.equals(trigger)) return sendNow(trigger, nowMs);   // once per problem
         if (sent == null) return sendNow(trigger, nowMs);                 // the first look
         if (trigger.startsWith("screen_")) withheldScreenTrigger = trigger;

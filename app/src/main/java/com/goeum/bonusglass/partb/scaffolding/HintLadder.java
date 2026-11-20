@@ -1,8 +1,12 @@
 package com.goeum.bonusglass.partb.scaffolding;
 
 /**
- * How much help the learner gets: climbs one level at a time while the same problem stays
- * unsolved, starts over for a new problem, and climbs at once when they ask.
+ * How much help the learner gets. It follows the target being worked on (the parts a problem
+ * concerns), not the exact error: another wrong placement of the same part, or "missing X"
+ * turning into "wrong X", keeps the level. It climbs one level for a failed attempt (hands on
+ * the board, then away for {@link #SETTLE_MS} with the target still wrong), with time while
+ * the learner is idle, and at once when they ask. It starts over when the target is solved or
+ * the learner turns to other parts.
  * <p>
  * 0  stay silent and watch
  * 1  a question that points at the symptom ("Why might the screen stay dark?")
@@ -20,13 +24,31 @@ public final class HintLadder {
      * Wait before each further level.
      */
     public static final long STEP_MS = 20_000L;
+    /** Hands away this long, with a steady reading, before an attempt is judged. */
+    public static final long SETTLE_MS = 3_000L;
+
+    /** One try at the target: hands on the board, then away. */
+    public static final class Attempt {
+        public final String target, before, after, result;
+
+        Attempt(String target, String before, String after, String result) {
+            this.target = target;
+            this.before = before;
+            this.after = after;
+            this.result = result;
+        }
+    }
 
     private long firstStepMs = FIRST_STEP_MS;
     private long stepMs = STEP_MS;
-    private String problem;
+    private String problem, target;
     private int level;
     private long levelSinceMs;
     private long lastUpdateMs;
+    private String triedProblem;   // the problem when the hands went to the board, or null
+    private boolean wasWorking;
+    private long awaySinceMs = -1;
+    private Attempt attempt;
 
     /**
      * @param problem a stable name for the current problem (e.g. "screen_dark"), or null when
@@ -41,21 +63,56 @@ public final class HintLadder {
      * @param working hands on the board: the clock pauses (not restarts)
      */
     public synchronized int update(String problem, boolean working, long nowMs) {
+        return update(problem, problem, working, true, nowMs);
+    }
+
+    /**
+     * @param target  the parts the problem concerns, as comma-separated ids ("button,resistor"),
+     *                or a name for a problem without parts ("display"); null with no problem
+     * @param settled the reading has held still long enough to be trusted
+     */
+    public synchronized int update(String target, String problem, boolean working, boolean settled, long nowMs) {
         long sinceLast = nowMs - lastUpdateMs;
         lastUpdateMs = nowMs;
+        if (working) {
+            awaySinceMs = -1;
+            // Only hands that reach for a problem already there make an attempt on it.
+            if (!wasWorking && triedProblem == null && this.problem != null) triedProblem = this.problem;
+        } else if (awaySinceMs < 0) {
+            awaySinceMs = nowMs;
+        }
+        wasWorking = working;
+        boolean same = problem != null && sameTarget(target, this.target);
+        // A solved or changed target is plain at once; a target still wrong waits out the settle.
+        boolean judged = triedProblem != null && !working && settled
+                && (!same || nowMs - awaySinceMs >= SETTLE_MS);
+        if (judged) {
+            attempt = new Attempt(this.target, triedProblem, problem,
+                    problem == null ? "fixed" : same ? "failed" : "other_target");
+            triedProblem = null;
+        }
         if (problem == null) {
-            this.problem = null;
+            this.problem = this.target = null;
             level = 0;
             return 0;
         }
-        if (!problem.equals(this.problem)) {
+        if (!same) {
             this.problem = problem;
+            this.target = target;
             level = 0;
             levelSinceMs = nowMs;
+            triedProblem = null;
             return 0;
         }
-        if (working) {
-            levelSinceMs += sinceLast;   // the time spent working does not count
+        this.problem = problem;   // the same target: keep the level, show the latest wording
+        this.target = target;
+        if (judged) {
+            level = Math.min(MAX_LEVEL, level + 1);
+            levelSinceMs = nowMs;
+            return level;
+        }
+        if (working || triedProblem != null && nowMs - awaySinceMs < SETTLE_MS) {
+            levelSinceMs += sinceLast;   // working, or the work about to be judged: not idle
             return level;
         }
         while (level < MAX_LEVEL && nowMs - levelSinceMs >= (level == 0 ? firstStepMs : stepMs)) {
@@ -77,8 +134,13 @@ public final class HintLadder {
      * The learner asked for help: one level more for the problem in front of them.
      */
     public synchronized int askedForHelp(long nowMs) {
+        return askedForHelp(nowMs, 1);
+    }
+
+    /** @param step levels to climb; {@link #MAX_LEVEL} goes straight to the fix */
+    public synchronized int askedForHelp(long nowMs, int step) {
         if (problem == null) return 0;
-        level = Math.min(MAX_LEVEL, level + 1);
+        level = Math.min(MAX_LEVEL, level + step);
         levelSinceMs = nowMs;
         return level;
     }
@@ -91,8 +153,31 @@ public final class HintLadder {
         return problem;
     }
 
+    public synchronized String target() {
+        return target;
+    }
+
+    /** @return the attempt judged at the last update, once, or null */
+    public synchronized Attempt takeAttempt() {
+        Attempt a = attempt;
+        attempt = null;
+        return a;
+    }
+
+    /** Targets are the same when they share a part. */
+    static boolean sameTarget(String a, String b) {
+        if (a == null || b == null) return false;
+        if (a.equals(b)) return true;
+        java.util.List<String> parts = java.util.Arrays.asList(b.split(","));
+        for (String part : a.split(",")) {
+            if (parts.contains(part)) return true;
+        }
+        return false;
+    }
+
     public synchronized void reset() {
-        problem = null;
+        problem = target = triedProblem = null;
+        attempt = null;
         level = 0;
     }
 

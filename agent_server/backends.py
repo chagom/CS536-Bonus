@@ -25,12 +25,17 @@ class Backend:
         """history: list of {"turn": <earlier request body>, "reply": <reply dict>}."""
         raise NotImplementedError
 
+    def _model_for(self, turn):
+        return self.name
+
     @staticmethod
     def turn_text(turn):
         """Text part of a turn; the snapshot image is sent alongside it."""
         snapshot = describe_snapshot(turn["snapshot"])
         if turn["kind"] == "user":
-            return f"Learner: {turn['text']}\n\nSnapshot:\n{snapshot}"
+            asked = turn.get("answer_to")
+            who = f'Learner, answering your question "{asked}"' if asked else "Learner"
+            return f"{who}: {turn['text']}\n\nSnapshot:\n{snapshot}"
         return f"[APP EVENT, not the learner speaking]\n{snapshot}"
 
     @staticmethod
@@ -73,16 +78,33 @@ class Backend:
 
 
 class DummyBackend(Backend):
-    """No model. Lets the phone, triggers, and server be tested end to end."""
+    """No model. Lets the phone, triggers, and server be tested end to end.
+
+    DUMMY_REPLIES=leaky gives away the fix on every turn but board_found, to try the level gate.
+    """
 
     name = "dummy"
+    LEAKY = {
+        "user": {"speak": "Move the red wire from E14 into the + rail.", "progress": {
+            "completed": [], "incorrect": [], "next_step": "Plug the red wire into RA1:5", "summary": ""},
+            "glasses": {"message": "Red wire to RA1", "level": 4},
+            "look": {"seen": "red wire in E14, not on the + rail", "kind": "confirm", "holes": ["E14"]}},
+        "event": {"speak": "The red wire should go into the + rail, not E14.", "progress": None,
+                  "glasses": None, "look": {"seen": "red wire in E14", "kind": "notice", "holes": ["E14"]}},
+    }
+
+    def __init__(self, replies=None):
+        self.leaky = (replies or os.environ.get("DUMMY_REPLIES")) == "leaky"
 
     def respond(self, system_prompt, history, turn):
         snapshot = turn["snapshot"]
+        if self.leaky and snapshot.get("trigger") != "board_found":
+            return json.loads(json.dumps(self.LEAKY[turn["kind"]]))
         has_image = bool(snapshot.get("image_jpeg_base64"))
         if turn["kind"] == "user":
             return {
-                "speak": f"No model is connected yet. I heard: {turn['text']}",
+                "speak": "No model is connected yet. I heard{}: {}".format(
+                    " your answer" if turn.get("answer_to") else "", turn["text"]),
                 "progress": None,
                 "glasses": {"message": "Model not connected", "level": 0},
             }

@@ -26,6 +26,8 @@ TIMEOUT_SECONDS = 6
 CACHE_LIMIT = 300
 # How far the end of a question rises; Azure neural voices keep it natural up to about this.
 QUESTION_RISE = "+18%"
+# The default pace felt slow while building; a little faster keeps lines short to sit through.
+SPEAKING_RATE = os.environ.get("AZURE_SPEECH_RATE", "+10%")
 
 
 def split_last_question(text):
@@ -49,8 +51,8 @@ def azure_ssml(text, voice=AZURE_VOICE):
         start, end = " ".join(words[:-tail]), " ".join(words[-tail:])
         body = (escape(lead) + " " if lead else "") + escape(start) + (
             ' <prosody pitch="%s">%s</prosody>' % (QUESTION_RISE, escape(end)))
-    return ('<speak version="1.0" xml:lang="en-US"><voice name="%s">%s</voice></speak>'
-            % (escape(voice), body.strip()))
+    return ('<speak version="1.0" xml:lang="en-US"><voice name="%s"><prosody rate="%s">%s</prosody></voice></speak>'
+            % (escape(voice), escape(SPEAKING_RATE), body.strip()))
 
 
 def parse_azure_recognition(payload):

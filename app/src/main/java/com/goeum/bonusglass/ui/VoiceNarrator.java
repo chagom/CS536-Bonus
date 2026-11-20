@@ -83,7 +83,7 @@ public final class VoiceNarrator implements TextToSpeech.OnInitListener {
             return;
         }
         tts.setLanguage(Locale.US);
-        tts.setSpeechRate(.92f);
+        tts.setSpeechRate(1.05f);   // .92 felt slow
         chooseVoice();
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String id) { Log.i("VoiceNarrator", "started " + id); }

@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
     android:background="#F4F7FC"
     android:paddingStart="20dp"
-    android:paddingTop="44dp"
+    android:paddingTop="24dp"
     android:paddingEnd="20dp"
     android:paddingBottom="16dp">
 
@@ -14,9 +15,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:textColor="#246BFD"
-        android:textSize="15sp"
+        android:textSize="13sp"
         android:textStyle="bold" />
-
 
     <ScrollView
         android:layout_width="match_parent"
@@ -35,27 +35,18 @@
                 android:orientation="vertical">
 
                 <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="Which circuit would you like to build?"
-                    android:textColor="#172033"
-                    android:textSize="28sp"
-                    android:textStyle="bold" />
+                    style="@style/PageTitle"
+                    android:text="Which circuit would you like to build?" />
 
                 <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:text="There is no fixed assembly order. Start with any connection you prefer."
-                    android:textColor="#667085"
-                    android:textSize="16sp" />
+                    style="@style/PageSubtitle"
+                    android:text="There is no fixed assembly order. Start with any connection you prefer." />
 
                 <RadioGroup
                     android:id="@+id/circuitChoices"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="20dp" />
+                    android:layout_marginTop="16dp" />
             </LinearLayout>
 
             <LinearLayout
@@ -66,13 +57,8 @@
                 android:visibility="gone">
 
                 <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="Check your materials"
-                    android:textColor="#172033"
-                    android:textSize="28sp"
-                    android:textStyle="bold" />
+                    style="@style/PageTitle"
+                    android:text="Check your materials" />
 
                 <TextView
                     android:id="@+id/circuitIntroduction"
@@ -80,15 +66,15 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
                     android:background="#DCEAFF"
-                    android:padding="16dp"
+                    android:padding="14dp"
                     android:textColor="#164A9E"
-                    android:textSize="16sp" />
+                    android:textSize="15sp" />
 
                 <LinearLayout
                     android:id="@+id/materialList"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
+                    android:layout_marginTop="12dp"
                     android:orientation="vertical" />
             </LinearLayout>
 
@@ -100,19 +86,14 @@
                 android:visibility="gone">
 
                 <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="Ready to begin"
-                    android:textColor="#172033"
-                    android:textSize="28sp"
-                    android:textStyle="bold" />
+                    style="@style/PageTitle"
+                    android:text="How will you run it?" />
 
                 <RadioGroup
                     android:id="@+id/inputModeChoices"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="18dp">
+                    android:layout_marginTop="16dp">
 
                     <RadioButton
                         android:id="@+id/demoModeChoice"
@@ -121,7 +102,7 @@
                         android:checked="true"
                         android:padding="8dp"
                         android:text="Demo mode · Preview without glasses"
-                        android:textSize="17sp" />
+                        android:textSize="15sp" />
 
                     <RadioButton
                         android:id="@+id/x3ModeChoice"
@@ -129,30 +110,138 @@
                         android:layout_height="wrap_content"
                         android:padding="8dp"
                         android:text="RayNeo X3 Pro live video"
-                        android:textSize="17sp" />
+                        android:textSize="15sp" />
                 </RadioGroup>
 
                 <TextView
                     android:id="@+id/readySummary"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="18dp"
+                    android:layout_marginTop="16dp"
                     android:background="#E7F6EC"
-                    android:padding="18dp"
+                    android:padding="14dp"
                     android:textColor="#176B3A"
-                    android:textSize="17sp" />
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/connectionStep"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    style="@style/PageTitle"
+                    android:text="Check connections" />
+
+                <TextView
+                    style="@style/PageSubtitle"
+                    android:text="Test each link before you start. You can start anyway if one is missing." />
+
+                <LinearLayout
+                    android:id="@+id/setupGlassesGroup"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:orientation="vertical">
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="Glasses video address"
+                        app:expandedHintEnabled="false">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/setupEndpoint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="textUri"
+                            android:singleLine="true"
+                            android:textSize="15sp" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <TextView
+                        android:id="@+id/setupGlassesStatus"
+                        style="@style/CheckLine"
+                        android:text="Glasses video · not tested" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:hint="AI server (laptop)"
+                        app:expandedHintEnabled="false">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/setupServer"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="textUri"
+                            android:singleLine="true"
+                            android:textSize="15sp" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:hint="Access code"
+                        app:expandedHintEnabled="false">
+
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/setupCode"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="textPassword"
+                            android:singleLine="true"
+                            android:textSize="15sp" />
+                    </com.google.android.material.textfield.TextInputLayout>
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/setupServerStatus"
+                    style="@style/CheckLine"
+                    android:text="AI server · not tested" />
+
+                <TextView
+                    android:id="@+id/setupArduinoStatus"
+                    style="@style/CheckLine"
+                    android:text="Arduino · not tested" />
+
+                <Button
+                    android:id="@+id/setupTestButton"
+                    style="@style/IconButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="12dp"
+                    android:text="Test all"
+                    app:icon="@android:drawable/ic_menu_rotate" />
             </LinearLayout>
         </FrameLayout>
     </ScrollView>
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="52dp"
         android:layout_marginTop="12dp"
         android:orientation="horizontal">
 
         <Button
             android:id="@+id/setupBackButton"
+            style="@style/IconButton"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_marginEnd="6dp"
@@ -161,13 +250,13 @@
 
         <Button
             android:id="@+id/setupNextButton"
+            style="@style/WithIcon"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_marginStart="6dp"
             android:layout_weight="2"
-            android:backgroundTint="#246BFD"
-            android:text="Next"
-            android:textColor="#FFFFFF"
-            android:textStyle="bold" />
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:text="Next" />
     </LinearLayout>
 </LinearLayout>

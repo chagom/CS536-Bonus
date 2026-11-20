@@ -1,8 +1,14 @@
-<resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. -->
-    <style name="Base.Theme.BonusGlass" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your light theme here. -->
-        <!-- <item name="colorPrimary">@color/my_light_primary</item> -->
+<resources>
+    <!-- Blue and slate instead of the default purple; the app is designed for a light screen. -->
+    <style name="Base.Theme.BonusGlass" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">#246BFD</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#DCE7FF</item>
+        <item name="colorOnPrimaryContainer">#0B3B9E</item>
+        <item name="colorSecondaryContainer">#E6EDFA</item>
+        <item name="colorOnSecondaryContainer">#1E3A8A</item>
+        <item name="android:statusBarColor">#F4F7FC</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 
     <style name="Theme.BonusGlass" parent="Base.Theme.BonusGlass" />

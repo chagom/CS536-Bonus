@@ -38,7 +38,7 @@ public final class LeadPairSelector {
     }
 
     private static final double MAX_MIDPOINT_OFFSET = .9;   // pitches
-    private static final double MIN_EXTRA_SPAN = .2;        // pitches beyond the body length
+    private static final double MIN_EXTRA_SPAN = .5;        // pitches beyond the body length
     private static final double MAX_EXTRA_SPAN = 4.5;
     private static final double MAX_ANGLE_DEGREES = 35;
 
@@ -99,7 +99,9 @@ public final class LeadPairSelector {
                               double centerColumn, double centerRow, double ac, double ar,
                               double bodyLength, Occupancy occupancy) {
         double dc = c2 - c1, dr = p2 - p1, span = Math.hypot(dc, dr);
-        if (span < bodyLength + MIN_EXTRA_SPAN || span > bodyLength + MAX_EXTRA_SPAN) return null;
+        if (span > bodyLength + MAX_EXTRA_SPAN) return null;
+        // Along the body both leads must clear its ends; a diagonal pair can be long yet sit under it.
+        if (Math.abs(dc * ac + dr * ar) < bodyLength + MIN_EXTRA_SPAN) return null;
         double midOffset = Math.hypot((c1 + c2) / 2.0 - centerColumn, (p1 + p2) / 2.0 - centerRow);
         if (midOffset > MAX_MIDPOINT_OFFSET) return null;
         double cosine = Math.abs(dc * ac + dr * ar) / span;

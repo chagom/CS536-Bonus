@@ -25,6 +25,10 @@ public final class CircuitSetupActivity extends AppCompatActivity {
     private View selectStep;
     private View materialsStep;
     private View readyStep;
+    private View connectionStep;
+    private android.widget.EditText setupEndpoint, setupServer, setupCode;
+    private TextView glassesStatus, serverStatus, arduinoStatus;
+    private final java.util.concurrent.ExecutorService tester = java.util.concurrent.Executors.newSingleThreadExecutor();
     private TextView stepLabel;
     private Button backButton;
     private Button nextButton;
@@ -45,6 +49,18 @@ public final class CircuitSetupActivity extends AppCompatActivity {
         selectStep = findViewById(R.id.circuitSelectStep);
         materialsStep = findViewById(R.id.materialsStep);
         readyStep = findViewById(R.id.readyStep);
+        connectionStep = findViewById(R.id.connectionStep);
+        setupEndpoint = findViewById(R.id.setupEndpoint);
+        setupServer = findViewById(R.id.setupServer);
+        setupCode = findViewById(R.id.setupCode);
+        glassesStatus = findViewById(R.id.setupGlassesStatus);
+        serverStatus = findViewById(R.id.setupServerStatus);
+        arduinoStatus = findViewById(R.id.setupArduinoStatus);
+        android.content.SharedPreferences saved = connectionPrefs();
+        setupEndpoint.setText(saved.getString("endpoint", "http://127.0.0.1:8081/h264"));
+        setupServer.setText(saved.getString("assistant_server", com.goeum.bonusglass.BuildConfig.AGENT_SERVER_URL));
+        setupCode.setText(saved.getString("assistant_code", ""));
+        findViewById(R.id.setupTestButton).setOnClickListener(view -> testConnections());
         backButton = findViewById(R.id.setupBackButton);
         nextButton = findViewById(R.id.setupNextButton);
         circuitChoices = findViewById(R.id.circuitChoices);
@@ -70,7 +86,7 @@ public final class CircuitSetupActivity extends AppCompatActivity {
             option.setText(circuit.name + "\n" + circuit.difficulty + " · "
                     + circuit.estimatedTime + " · "
                     + circuit.requiredConnectionCount + " required connections");
-            option.setTextSize(17f);
+            option.setTextSize(15f);
             option.setPadding(12, 18, 12, 18);
             circuitChoices.addView(option);
         }
@@ -92,7 +108,7 @@ public final class CircuitSetupActivity extends AppCompatActivity {
         for (String material : selectedCircuit.materials) {
             CheckBox checkBox = new CheckBox(this);
             checkBox.setText(material);
-            checkBox.setTextSize(17f);
+            checkBox.setTextSize(15f);
             checkBox.setPadding(4, 8, 4, 8);
             checkBox.setOnCheckedChangeListener((button, checked) -> updateMaterialsReady());
             materialChecks.add(checkBox);
@@ -114,6 +130,9 @@ public final class CircuitSetupActivity extends AppCompatActivity {
         } else if (step == 1) {
             showStep(2);
         } else if (step == 2) {
+            showStep(3);
+            testConnections();
+        } else if (step == 3) {
             startAssembly();
         }
     }
@@ -128,7 +147,8 @@ public final class CircuitSetupActivity extends AppCompatActivity {
         selectStep.setVisibility(step == 0 ? View.VISIBLE : View.GONE);
         materialsStep.setVisibility(step == 1 ? View.VISIBLE : View.GONE);
         readyStep.setVisibility(step == 2 ? View.VISIBLE : View.GONE);
-        stepLabel.setText("Setup " + (step + 1) + " / 3");
+        connectionStep.setVisibility(step == 3 ? View.VISIBLE : View.GONE);
+        stepLabel.setText("Setup " + (step + 1) + " / 4");
         backButton.setText(step == 0 ? "Home" : "Back");
 
         if (step == 0) {
@@ -137,10 +157,14 @@ public final class CircuitSetupActivity extends AppCompatActivity {
         } else if (step == 1) {
             nextButton.setText("Next");
             updateMaterialsReady();
+        } else if (step == 2) {
+            nextButton.setText("Next");
+            nextButton.setEnabled(true);
+            updateReadySummary();
         } else {
             nextButton.setText("Start assembly");
             nextButton.setEnabled(true);
-            updateReadySummary();
+            findViewById(R.id.setupGlassesGroup).setVisibility(liveMode() ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -152,15 +176,61 @@ public final class CircuitSetupActivity extends AppCompatActivity {
                 + "\n\nMaterials\n" + selectedCircuit.materials.size() + " / "
                 + selectedCircuit.materials.size() + " ready"
                 + "\n\nInput mode\n" + mode
-                + "\n\nKeep the entire board visible and begin with the power disconnected.");
+                + "\n\nNext, check the connections. Keep the entire board visible and begin with the power disconnected.");
+    }
+
+    private boolean liveMode() {
+        return inputModeChoices.getCheckedRadioButtonId() == R.id.x3ModeChoice;
+    }
+
+    /** The main screen reads its addresses from the same place. */
+    private android.content.SharedPreferences connectionPrefs() {
+        return getSharedPreferences("MainActivity", MODE_PRIVATE);
+    }
+
+    /** Tries each link in the background and marks it ✓ or ✕. */
+    private void testConnections() {
+        String video = setupEndpoint.getText().toString().trim();
+        String server = setupServer.getText().toString().trim().replaceAll("/+$", "");
+        String code = setupCode.getText().toString().trim();
+        boolean live = liveMode();
+        glassesStatus.setText("Glasses video · testing…");
+        serverStatus.setText("AI server · testing…");
+        arduinoStatus.setText("Arduino · testing…");
+        tester.execute(() -> {
+            String glasses = live ? ConnectionCheck.video(video) : "Glasses video · skipped in demo mode";
+            String ai = ConnectionCheck.server(server, code);
+            String arduino = ConnectionCheck.arduino(server, code);
+            runOnUiThread(() -> {
+                glassesStatus.setText(glasses);
+                serverStatus.setText(ai);
+                arduinoStatus.setText(arduino);
+            });
+        });
+    }
+
+    @Override protected void onDestroy() {
+        tester.shutdownNow();
+        super.onDestroy();
     }
 
     private void startAssembly() {
+        connectionPrefs().edit()
+                .putString("endpoint", setupEndpoint.getText().toString().trim())
+                .putString("assistant_server", setupServer.getText().toString().trim())
+                .putString("assistant_code", setupCode.getText().toString().trim())
+                .apply();
         String mode = inputModeChoices.getCheckedRadioButtonId() == R.id.x3ModeChoice
                 ? AssemblySessionConfig.MODE_X3_PRO : AssemblySessionConfig.MODE_DEMO;
         Intent intent = new Intent(this, MainActivity.class);
         intent.putExtra(AssemblySessionConfig.EXTRA_CIRCUIT_ID, selectedCircuit.id);
         intent.putExtra(AssemblySessionConfig.EXTRA_INPUT_MODE, mode);
+        android.os.Bundle study = getIntent().getExtras();
+        for (String key : new String[]{AssemblySessionConfig.EXTRA_CONDITION,
+                AssemblySessionConfig.EXTRA_AI_BOX, AssemblySessionConfig.EXTRA_AI_EVENTS}) {
+            Object value = study == null ? null : study.get(key);
+            if (value != null) intent.putExtra(key, String.valueOf(value));
+        }
         startActivity(intent);
         finish();
     }

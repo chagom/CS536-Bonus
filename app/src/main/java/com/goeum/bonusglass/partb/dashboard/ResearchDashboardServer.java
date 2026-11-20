@@ -176,19 +176,19 @@ public final class ResearchDashboardServer implements Closeable {
                 + "</script></body></html>";
     }
 
+    /** Wi-Fi first, then the hotspot; never the mobile data link, which a laptop cannot reach. */
     private static String localIpv4() {
         try {
             java.util.List<NetworkInterface> networks =
                     Collections.list(NetworkInterface.getNetworkInterfaces());
-            for (NetworkInterface network : networks) {
-                if (!network.getName().startsWith("wlan")) continue;
-                String address = ipv4Of(network);
-                if (address != null) return address;
-            }
-            for (NetworkInterface network : networks) {
-                if (!network.isUp() || network.isLoopback()) continue;
-                String address = ipv4Of(network);
-                if (address != null) return address;
+            for (String prefix : new String[]{"wlan", "swlan", "ap", ""}) {
+                for (NetworkInterface network : networks) {
+                    String name = network.getName();
+                    if (!name.startsWith(prefix) || name.startsWith("rmnet") || name.startsWith("ccmni")
+                            || name.startsWith("dummy") || name.startsWith("tun")) continue;
+                    String address = ipv4Of(network);
+                    if (address != null) return address;
+                }
             }
         } catch (Exception ignored) {
         }

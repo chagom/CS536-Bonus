@@ -57,6 +57,7 @@ public final class JumperWireDetector {
     private static final int MAX_WIRES = 6;
     private static final double MAX_WIRE_GAP_PITCHES = 2.5, MIN_CONTINUATION = .85;
     private static final double RESISTOR_BODY_MAX_PITCHES = 7;
+    private static final double WIRE_END_HEIGHT = .8;   // pitches
     private static final double BLACK_OF_BOARD_BRIGHTNESS = .45, MIN_BLACK_WIRE_PITCHES = 3.5;
     // Rail-to-row black wires are ~3 pitches; shadows and plungers never end in a rail.
     private static final double MIN_BLACK_RAIL_WIRE_PITCHES = 2.3;
@@ -252,7 +253,7 @@ public final class JumperWireDetector {
         if (Math.hypot(a[0] - b[0], a[1] - b[1]) < PITCH * 1.8) return null;
         double length = Math.hypot(a[0] - b[0], a[1] - b[1]);   // thin: little area per length
         if (pixels.size() / length > PITCH * 1.2) return null;
-        String holeA = nearestHole(lattice, a), holeB = nearestHole(lattice, b);
+        String holeA = nearestHole(lattice, a, b), holeB = nearestHole(lattice, b, a);
         if (holeA == null || holeB == null || holeA.equals(holeB)) return null;
         String color = dominantColor(pixels, hsv);
         // A short blue blob is the resistor body.
@@ -277,8 +278,15 @@ public final class JumperWireDetector {
     /**
      * Terminal or rail hole, whichever is closer to the wire end.
      */
-    private static String nearestHole(BreadboardLattice lattice, int[] pixel) {
-        float[] f = framePoint(lattice, pixel);
+    private static String nearestHole(BreadboardLattice lattice, int[] pixel, int[] otherEnd) {
+        double[] seen = latticeOf(pixel), other = latticeOf(otherEnd);
+        // An upright wire end looks pushed away from the camera; it shows only at the far end.
+        double[] raised = lattice.baseOf(seen[0], seen[1], WIRE_END_HEIGHT);
+        double sc = seen[0] - raised[0], sr = seen[1] - raised[1];
+        double dc = seen[0] - other[0], dr = seen[1] - other[1];
+        double along = (dc * sc + dr * sr) / Math.max(1e-9, Math.hypot(dc, dr) * Math.hypot(sc, sr));
+        double k = Math.max(0, along);
+        float[] f = lattice.framePoint(seen[0] - sc * k, seen[1] - sr * k);
         String terminal = lattice.nearestHole(f[0], f[1]);
         String rail = lattice.nearestRailHole(f[0], f[1]);
         if (terminal == null) return rail;
@@ -407,8 +415,12 @@ public final class JumperWireDetector {
     }
 
     private static float[] framePoint(BreadboardLattice lattice, int[] pixel) {
-        return lattice.framePoint(pixel[0] / (double) PITCH - MARGIN_COLUMNS,
-                11 + MARGIN_ROWS - pixel[1] / (double) PITCH);
+        double[] at = latticeOf(pixel);
+        return lattice.framePoint(at[0], at[1]);
+    }
+
+    private static double[] latticeOf(int[] pixel) {
+        return new double[]{pixel[0] / (double) PITCH - MARGIN_COLUMNS, 11 + MARGIN_ROWS - pixel[1] / (double) PITCH};
     }
 
     private static Mat canonical(Bitmap frame, BreadboardLattice lattice) {

@@ -55,6 +55,10 @@ public final class AssemblyAgent {
                     List<String> checked);
         void onError(String message);
         void onBusyChanged(boolean busy);
+        /** Every reply, before it is applied; for the session log. */
+        default void onTurn(String kind, String trigger, JSONObject reply) { }
+        /** Adds the current help level to a turn, so the server can hold the reply to it. */
+        default void addHelpState(JSONObject turn) throws JSONException { }
     }
 
     public static final class Progress {
@@ -113,6 +117,11 @@ public final class AssemblyAgent {
 
     /** A question or remark from the learner. Text questions reuse the latest circuit summary. */
     public void ask(String userText) {
+        ask(userText, null);
+    }
+
+    /** @param answerTo the bot's question these words answer, or null for a request */
+    public void ask(String userText, String answerTo) {
         long asked = questionsAsked.incrementAndGet();
         gate.noteQuestion(SystemClock.elapsedRealtime());
         worker.execute(() -> {
@@ -131,7 +140,7 @@ public final class AssemblyAgent {
                         "no board observation has been made yet")
                         : previous.withoutImage();
             }
-            runTurn("user", userText, snapshot, asked);
+            runTurn("user", userText, answerTo, snapshot, asked);
         });
     }
 
@@ -163,8 +172,17 @@ public final class AssemblyAgent {
         long asked = questionsAsked.get();
         worker.execute(() -> {
             // A question came in first: its turn carries the board state, so skip this call.
-            if (questionsAsked.get() == asked) runTurn("event", null, outgoing, asked);
+            if (questionsAsked.get() == asked) runTurn("event", null, null, outgoing, asked);
         });
+    }
+
+    /** Study condition: false sends the model no automatic looks; questions still go. */
+    public void setEvents(boolean on) {
+        gate.setEvents(on);
+    }
+
+    public String serverSession() {
+        return sessionId;
     }
 
     public void shutdown() {
@@ -172,7 +190,7 @@ public final class AssemblyAgent {
     }
 
     /** @param asked the question count when this turn began; a later question silences its reply */
-    private void runTurn(String kind, String text, BoardSnapshot snapshot, long asked) {
+    private void runTurn(String kind, String text, String answerTo, BoardSnapshot snapshot, long asked) {
         setBusy(true);
         try {
             // A high-resolution still is only useful when this request will carry an image.
@@ -189,6 +207,8 @@ public final class AssemblyAgent {
                     .put("kind", kind)
                     .put("snapshot", snapshotJson(snapshot));
             if (text != null) turn.put("text", text);
+            if (answerTo != null) turn.put("answer_to", answerTo);
+            host.addHelpState(turn);
             JSONObject reply;
             try {
                 reply = post("/v1/turn", turn);
@@ -196,11 +216,12 @@ public final class AssemblyAgent {
                 if (error.status != 404) throw error;
                 // The server restarted and forgot the session; start a new one and retry once.
                 sessionId = null;
-                runTurn(kind, text, snapshot, asked);
+                runTurn(kind, text, answerTo, snapshot, asked);
                 return;
             }
             Log.i(TAG, kind + " turn: sharpen " + (sharpenedMs - startedMs) + " ms, reply "
                     + (SystemClock.elapsedRealtime() - sharpenedMs) + " ms");
+            host.onTurn(kind, snapshot.trigger, reply);
             applyReply(reply, "user".equals(kind), asked);
         } catch (ServerException error) {
             Log.e(TAG, "Agent server error " + error.status + ": " + error.getMessage());

@@ -37,6 +37,8 @@ public final class BreadboardLattice {
      */
     private final double[] latticeToFrame;
     private final double[] frameToLattice;
+    private static final int SHIFT_AFTER = 8;
+    private int centeredAgainst;   // fits in a row whose centered columns disagreed with the last grid
 
     private BreadboardLattice(int columns, double[] latticeToFrame) {
         this.columns = columns;
@@ -372,12 +374,22 @@ public final class BreadboardLattice {
         double centeredTrim = (boardMiddle - phase - (minIndex + run[0]) * columnPitch) / columnPitch
                 - (columns - 1) / 2.0;
         long centered = Math.round(centeredTrim);
-        if (extra > 0 && centered >= 0 && centered <= extra && Math.abs(centeredTrim - centered) < .3) {
+        boolean centeredSure = extra > 0 && centered >= 0 && centered <= extra
+                && Math.abs(centeredTrim - centered) < .3;
+        int kept = previous == null || extra == 0 ? -1 : closestToPrevious(previous, frameToRect,
+                rowSlope, columnSlope, uCenter, vCenter, phase + (minIndex + run[0]) * columnPitch,
+                columnPitch, extra, vFirst + 5.5 * rowPitch, columns, -1);
+        // The outline's middle wobbles by half a column: keep the last grid until it disagrees steadily.
+        int against = 0;
+        if (kept >= 0) {
+            trimStart = kept;
+            against = !centeredSure ? previous.centeredAgainst : centered == kept ? 0 : previous.centeredAgainst + 1;
+            if (centeredSure && against >= SHIFT_AFTER) {
+                trimStart = (int) centered;
+                against = 0;
+            }
+        } else if (centeredSure) {
             trimStart = (int) centered;
-        } else if (previous != null && extra > 0) {
-            trimStart = closestToPrevious(previous, frameToRect, rowSlope, columnSlope, uCenter,
-                    vCenter, phase + (minIndex + run[0]) * columnPitch, columnPitch, extra,
-                    vFirst + 5.5 * rowPitch, columns, trimStart);
         }
         double uFirst = phase + (minIndex + run[0] + trimStart) * columnPitch;
         double uLast = uFirst + (columns - 1) * columnPitch;
@@ -400,7 +412,9 @@ public final class BreadboardLattice {
         double[] latticeToDeskewed = {uStep, 0, u1 - uStep, 0, vStep, vA, 0, 0, 1};
         BreadboardLattice initial = new BreadboardLattice(columns,
                 multiply(rectToFrame, latticeToDeskewed));
-        return refine(initial, holes, columns);
+        BreadboardLattice fitted = refine(initial, holes, columns);
+        if (fitted != null) fitted.centeredAgainst = against;
+        return fitted;
     }
 
     /**

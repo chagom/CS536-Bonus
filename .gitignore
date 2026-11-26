@@ -24,3 +24,6 @@ arduino/**/secrets.h
 # Local launch scripts stay out of the repository
 *.command
 *.sh
+
+# Field-trial raw traces stay local
+Bonus-PartC/raw/

@@ -165,8 +165,8 @@ def led_button():
     s.text(mx, my + 24, "Resistor", 11, 700)
     for q in ((x1, y1), (x2, y2)):
         s.add(f'<circle cx="{q[0]}" cy="{q[1]}" r="3.5" fill="#9ca3af"/>')
-    # LED: long leg A26, short leg A27, dome above row A
-    (ax_, ay_), (kx, _) = hole("A26"), hole("A27")
+    # LED: long leg A21, short leg A22, dome above row A
+    (ax_, ay_), (kx, _) = hole("A21"), hole("A22")
     cx = (ax_ + kx) / 2
     s.add(f'<line x1="{ax_}" y1="{ay_}" x2="{cx - 4}" y2="{ay_ - 14}" stroke="#9ca3af" stroke-width="2"/>')
     s.add(f'<line x1="{kx}" y1="{ay_}" x2="{cx + 4}" y2="{ay_ - 14}" stroke="#9ca3af" stroke-width="2"/>')
@@ -174,9 +174,9 @@ def led_button():
     s.text(cx + 34, ay_ - 16, "LED", 11, 700)
     s.text(ax_ - 9, ay_ - 8, "+", 11, 700, fill="#dc2626")
     # wires
-    s.wire([hole("C26"), (col_x(26), row_y("E") + 18), (col_x(15), row_y("E") + 18), hole("F15")], "yellow")
+    s.wire([hole("B21"), (col_x(21), row_y("E") + 18), (col_x(15), row_y("E") + 18), hole("F15")], "yellow")
     s.wire([hole("RJ1:5"), hole("J8")], "red")
-    s.wire([hole("E27"), (col_x(27), row_y("E") + 18), (col_x(28) + 11, row_y("E") + 18),
+    s.wire([hole("E22"), (col_x(22), row_y("E") + 18), (col_x(28) + 11, row_y("E") + 18),
             (col_x(28) + 11, rails()["RJ2"]), hole("RJ2:28")], "black")
     # supply leads from outside
     rx, ry = hole("RJ1:2")

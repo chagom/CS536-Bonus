@@ -7,7 +7,9 @@
 
 #include <Wire.h>
 
-#if __has_include("secrets.h")
+// Joining Wi-Fi stalls the game for seconds where the network is missing; on laptop USB, Serial is enough.
+#define USE_WIFI 0
+#if USE_WIFI && __has_include("secrets.h")
 #include "secrets.h"
 #include <WiFiS3.h>
 #include <WiFiUdp.h>

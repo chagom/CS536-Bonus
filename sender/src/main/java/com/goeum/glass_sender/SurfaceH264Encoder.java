@@ -129,6 +129,7 @@ public final class SurfaceH264Encoder implements Closeable {
                     }
 
                     if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        StreamStats.encoderOutput(bufferInfo.presentationTimeUs);
                         outputFrameCount++;
 
                         if (outputFrameCount % 30 == 0) {

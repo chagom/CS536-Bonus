@@ -39,6 +39,7 @@ public final class H264StreamServer implements Closeable {
         final byte[] data;
         final long presentationTimeUs;
         final int flags;
+        final long queuedAtMs = android.os.SystemClock.elapsedRealtime();
 
         Packet(byte[] data, long presentationTimeUs, int flags) {
             this.data = data;
@@ -98,20 +99,29 @@ public final class H264StreamServer implements Closeable {
         boolean keyFrame = (flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
 
         if (waitingForKeyFrame) {
-            if (!keyFrame) return;
+            if (!keyFrame) {
+                StreamStats.published(false, 0);
+                return;
+            }
             waitingForKeyFrame = false;
         }
 
+        int cleared = 0;
         if (packets.size() >= MAX_QUEUE_SIZE) {
             Log.w(TAG, "Client is behind; dropping GOP and waiting for key frame");
-            dropped += packets.size();
+            cleared = packets.size();
+            dropped += cleared;
             packets.clear();
             waitingForKeyFrame = true;
 
-            if (!keyFrame) return;
+            if (!keyFrame) {
+                StreamStats.published(false, cleared);
+                return;
+            }
             waitingForKeyFrame = false;
         }
 
+        StreamStats.published(true, cleared);
         packets.addLast(new Packet(data, presentationTimeUs, flags | Math.min(dropped, 0x7FFF) << 16));
         notifyAll();
     }
@@ -177,7 +187,10 @@ public final class H264StreamServer implements Closeable {
                     packet = packets.removeFirst();
                 }
 
+                long writeStart = android.os.SystemClock.elapsedRealtime();
                 writePacket(output, packet.data, packet.presentationTimeUs, packet.flags);
+                StreamStats.written(writeStart - packet.queuedAtMs,
+                        android.os.SystemClock.elapsedRealtime() - writeStart);
             }
         } catch (Exception error) {
             if (running) {

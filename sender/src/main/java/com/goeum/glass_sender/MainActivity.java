@@ -155,6 +155,22 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         }
 
         preview.getHolder().addCallback(this);
+        applyWifiDirect(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        applyWifiDirect(intent);
+    }
+
+    /** Launch extras: p2p_name + p2p_pass start a Wi-Fi Direct group, p2p_off removes it. */
+    private void applyWifiDirect(Intent intent) {
+        if (intent.getBooleanExtra("p2p_off", false)) {
+            WifiDirectGroup.stop(this);
+        } else if (intent.hasExtra("p2p_pass")) {
+            WifiDirectGroup.start(this, intent.getStringExtra("p2p_name"), intent.getStringExtra("p2p_pass"),
+                    intent.getIntExtra("p2p_band", 2));
+        }
     }
 
     @Override protected void onPause() {
@@ -320,7 +336,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     /**
      * Commands from the phone, on a server thread:
      *  /display?mode=overlay|video   overlay hides the camera picture (see-through view)
-     *  /calib?eye=left|right&x=&y=   shows a calibration cross in one eye; /calib?hide=1 hides it
+     *  /calib?eye=left|right|both&x=&y=   shows a calibration cross; /calib?hide=1 hides it
      *  /overlay?left=8 floats&right=8 floats   board outline per eye; /overlay?clear=1
      *      optional &hintLeft=8 floats&hintRight=8 floats   the assistant's yellow hint box
      *  /parts?list=lines joined by newlines   detected parts in a corner; empty hides it
@@ -390,8 +406,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     }
 
     private void showCross(String eye, float[] point) {
-        if (leftAlignment != null) leftAlignment.setCross("left".equals(eye) ? point : null);
-        if (rightAlignment != null) rightAlignment.setCross("right".equals(eye) ? point : null);
+        if (leftAlignment != null) leftAlignment.setCross("left".equals(eye) || "both".equals(eye) ? point : null);
+        if (rightAlignment != null) rightAlignment.setCross("right".equals(eye) || "both".equals(eye) ? point : null);
     }
 
     /**

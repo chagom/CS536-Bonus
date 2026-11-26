@@ -54,6 +54,13 @@ public final class Camera2H264Pipeline implements Closeable {
     // Digital zoom: the part of the sensor sent as video and stills (null = whole sensor).
     private Rect activeArray;
     private Rect cropRegion;
+    // Logging only: counts the frames the camera delivers for the stream.
+    private final CameraCaptureSession.CaptureCallback frameCounter = new CameraCaptureSession.CaptureCallback() {
+        @Override public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request,
+                                                 android.hardware.camera2.TotalCaptureResult result) {
+            StreamStats.cameraFrame();
+        }
+    };
     private CaptureRequest.Builder repeatingRequest;
     private long previewFrameCount;
     private static final String TAG = "Camera2H264Pipeline";
@@ -276,7 +283,7 @@ public final class Camera2H264Pipeline implements Closeable {
             try {
                 request.set(CaptureRequest.SCALER_CROP_REGION,
                         cropRegion != null ? cropRegion : array);
-                session.setRepeatingRequest(request.build(), null, handler);
+                session.setRepeatingRequest(request.build(), frameCounter, handler);
             } catch (Exception error) {
                 Log.e(TAG, "Unable to apply crop region", error);
             }
@@ -329,6 +336,7 @@ public final class Camera2H264Pipeline implements Closeable {
                 // Keep sensor orientation so the still lines up with the unrotated stream frames.
                 request.set(CaptureRequest.JPEG_ORIENTATION, 0);
                 if (cropRegion != null) request.set(CaptureRequest.SCALER_CROP_REGION, cropRegion);
+                StreamStats.still("requested");
                 session.capture(request.build(), null, handler);
             } catch (Exception error) {
                 Log.e(TAG, "Still capture failed", error);
@@ -351,6 +359,7 @@ public final class Camera2H264Pipeline implements Closeable {
     }
 
     private void deliverStill(byte[] jpeg) {
+        StreamStats.still(jpeg == null ? "failed" : "delivered");
         List<StillListener> listeners = new ArrayList<>(pendingStills);
         pendingStills.clear();
         for (StillListener stillListener : listeners) stillListener.onStill(jpeg);
@@ -395,7 +404,7 @@ public final class Camera2H264Pipeline implements Closeable {
                                 }
 
                                 repeatingRequest = request;
-                                session.setRepeatingRequest(request.build(), null, cameraHandler);
+                                session.setRepeatingRequest(request.build(), frameCounter, cameraHandler);
                                 Log.i(TAG, "Camera2 Surface streaming started | AF mode " + autoFocusMode);
                             } catch (Exception error) {
                                 Log.e(TAG, "Unable to start Camera2 capture", error);

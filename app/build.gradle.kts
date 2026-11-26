@@ -39,7 +39,15 @@ android {
         buildConfig = true
     }
 
+    // Field trials over HTTP/3 to the replay VM: its self-signed certificate lives in the
+    // git-ignored src/vmquic (it carries the VM's address). Without that folder debug builds
+    // trust only the system certificates, as before.
+    val vmQuic = file("src/vmquic").exists()
+    sourceSets.getByName("debug") { if (vmQuic) res.srcDir("src/vmquic/res") }
     buildTypes {
+        getByName("debug") {
+            manifestPlaceholders["networkSecurityConfig"] = if (vmQuic) "@xml/nsc_vmquic" else "@xml/nsc_default"
+        }
         release {
             optimization {
                 enable = true

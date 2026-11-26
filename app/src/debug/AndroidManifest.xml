@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Debug builds only: lets adb start the main screen with extras (e.g. disable_vision) for
-     measurements. Release builds keep it private. -->
+     measurements, and (with src/vmquic) trusts the replay VM's certificate. Release builds keep
+     both private. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <application>
+    <application android:networkSecurityConfig="${networkSecurityConfig}">
         <activity
             android:name=".MainActivity"
             android:exported="true"

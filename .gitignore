@@ -27,3 +27,6 @@ arduino/**/secrets.h
 
 # Field-trial raw traces stay local
 Bonus-PartC/raw/
+
+# The replay VM's certificate and its trust config (carry the VM address)
+app/src/vmquic/

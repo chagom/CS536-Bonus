@@ -279,6 +279,7 @@ public class MainActivity extends AppCompatActivity {
     private final StreamMetrics streamMetrics = new StreamMetrics();
     // Replay behind a public URL: sent as X-Access-Code. Launch extra only, never saved or logged.
     private volatile String streamAccessCode;
+    private String launchAssistantCode;   // from a trial launch: used, never saved
     private volatile String streamSource = "unknown";   // live-glasses or replay (X-Stream-Source) once connected
     private ResearchDashboardServer dashboardServer;
     private static final long TRACKING_SAMPLE_INTERVAL_MS = 250L;
@@ -505,6 +506,11 @@ public class MainActivity extends AppCompatActivity {
         endpoint.setText(savedEndpoint);
         assistantServer.setText(getPreferences(0).getString("assistant_server", BuildConfig.AGENT_SERVER_URL));
         assistantCode.setText(getPreferences(0).getString("assistant_code", ""));
+        // Field trials point the assistant at the VM tunnel; that code stays in memory only.
+        String trialServer = getIntent().getStringExtra("assembly.assistant_server");
+        if (trialServer != null) assistantServer.setText(trialServer);
+        launchAssistantCode = getIntent().getStringExtra("assembly.assistant_code");
+        if (launchAssistantCode != null) assistantCode.setText(launchAssistantCode);
         applyAssistantServer();
 
         if (AssemblySessionConfig.MODE_DEMO.equals(sessionConfig.inputMode)) {
@@ -2283,7 +2289,8 @@ public class MainActivity extends AppCompatActivity {
         String url = assistantServer.getText().toString().trim();
         if (url.isEmpty()) url = BuildConfig.AGENT_SERVER_URL;
         String code = assistantCode.getText().toString().trim();
-        getPreferences(0).edit().putString("assistant_server", url).putString("assistant_code", code).apply();
+        String saved = launchAssistantCode != null ? getPreferences(0).getString("assistant_code", "") : code;
+        getPreferences(0).edit().putString("assistant_server", url).putString("assistant_code", saved).apply();
         if (agent != null) agent.setServer(url, code);
         if (narrator != null) narrator.setRemote(url, code);
     }

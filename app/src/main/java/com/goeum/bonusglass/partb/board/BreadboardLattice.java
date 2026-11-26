@@ -38,6 +38,8 @@ public final class BreadboardLattice {
     private final double[] latticeToFrame;
     private final double[] frameToLattice;
     private static final int SHIFT_AFTER = 8;
+    /** How the last fit chose its columns (debugging and the recognition benchmark). */
+    public static volatile String lastFitDetail = "";
     private int centeredAgainst;   // fits in a row whose centered columns disagreed with the last grid
 
     private BreadboardLattice(int columns, double[] latticeToFrame) {
@@ -380,8 +382,12 @@ public final class BreadboardLattice {
                 rowSlope, columnSlope, uCenter, vCenter, phase + (minIndex + run[0]) * columnPitch,
                 columnPitch, extra, vFirst + 5.5 * rowPitch, columns, -1);
         // The outline's middle wobbles by half a column: keep the last grid until it disagrees steadily.
+        // An even surplus is the letters at both ends, so the plain split above is right (92% of
+        // the even-surplus frames on the benchmark, against 23% when the outline moved it).
         int against = 0;
-        if (kept >= 0) {
+        if (extra % 2 == 0) {
+            kept = -1;
+        } else if (kept >= 0) {
             trimStart = kept;
             against = !centeredSure ? previous.centeredAgainst : centered == kept ? 0 : previous.centeredAgainst + 1;
             if (centeredSure && against >= SHIFT_AFTER) {
@@ -391,6 +397,9 @@ public final class BreadboardLattice {
         } else if (centeredSure) {
             trimStart = (int) centered;
         }
+        lastFitDetail = String.format(java.util.Locale.US,
+                "found %d extra %d centeredTrim %.2f sure %b kept %d trim %d against %d",
+                found, extra, centeredTrim, centeredSure, kept, trimStart, against);
         double uFirst = phase + (minIndex + run[0] + trimStart) * columnPitch;
         double uLast = uFirst + (columns - 1) * columnPitch;
         double vLast = vFirst + ROW_POSITIONS[ROW_POSITIONS.length - 1] * rowPitch;

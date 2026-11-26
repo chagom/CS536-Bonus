@@ -58,7 +58,9 @@ public final class ResearchDashboardServer implements Closeable {
                     + d.optDouble("arrivalJitterMs") + "," + d.optLong("stalls") + ","
                     + d.optLong("stallDurationMs") + "," + d.optLong("decoderDrops") + "," + d.optLong("senderDrops") + ","
                     + d.optLong("processingMs") + "," + csv(d.optString("trackingState")) + ","
-                    + d.optDouble("confidence"));
+                    + d.optDouble("confidence") + "," + d.optBoolean("gridFitted") + ","
+                    + d.optBoolean("autoZoom") + "," + d.optDouble("zoom") + "," + d.optDouble("boardFill") + ","
+                    + csv(d.optString("streamSource", "unknown")));
             while (metricRows.size() > MAX_METRIC_ROWS) metricRows.removeFirst();
         } catch (Exception error) {
             Log.w(TAG, "Unable to append metric row", error);
@@ -102,7 +104,7 @@ public final class ResearchDashboardServer implements Closeable {
     }
 
     private synchronized String metricsCsv() {
-        StringBuilder csv = new StringBuilder("unix_time_ms,circuit,cv_enabled,received_fps,application_mbps,arrival_jitter_ms,stalls,stall_duration_ms,decoder_drops,sender_drops,cv_processing_ms,tracking_state,tracking_confidence\n");
+        StringBuilder csv = new StringBuilder("unix_time_ms,circuit,cv_enabled,received_fps,application_mbps,arrival_jitter_ms,stalls,stall_duration_ms,decoder_drops,sender_drops,cv_processing_ms,tracking_state,tracking_confidence,grid_fitted,auto_zoom,zoom,board_fill,stream_source\n");
         for (String row : metricRows) csv.append(row).append('\n');
         return csv.toString();
     }
@@ -144,7 +146,7 @@ public final class ResearchDashboardServer implements Closeable {
                 + "<div class='top'><section class='card'><div class='head'><span class='title'>Stream</span><span class='tag' id='mode'>CV ON</span></div>"
                 + "<div class='stats'><div class='stat'><div class='lab'>Frame rate</div><div class='val'><span id='fps'>0</span><small>fps</small></div></div><div class='stat'><div class='lab'>Throughput</div><div class='val'><span id='throughput'>0</span><small>Mbps</small></div></div>"
                 + "<div class='stat'><div class='lab'>Jitter</div><div class='val'><span id='jitter'>0</span><small>ms</small></div></div><div class='stat'><div class='lab'>Stalls</div><div class='val' id='stalls'>0</div></div>"
-                + "<div class='stat'><div class='lab'>Decoder drops</div><div class='val' id='ddrops'>0</div></div><div class='stat'><div class='lab'>Sender drops</div><div class='val' id='sdrops'>0</div></div>"
+                + "<div class='stat'><div class='lab'>Decoder drops</div><div class='val' id='ddrops'>0</div></div><div class='stat'><div class='lab' id='sdropsLab'>Sender drops</div><div class='val' id='sdrops'>0</div></div>"
                 + "<div class='stat'><div class='lab'>CV time</div><div class='val'><span id='latency'>0</span><small>ms</small></div></div></div>"
                 + "<div id='spark'></div><div class='axis'><span>−90 s</span><span>now</span></div></section>"
                 + "<section class='card'><div class='head'><span class='title'>Circuit</span><span class='tag'><span id='coverage'>0</span>% connected</span></div><div class='bar'><div class='fill' id='fill'></div></div>"
@@ -170,7 +172,7 @@ public final class ResearchDashboardServer implements Closeable {
                 + "$('circuit').textContent=d.circuit||'No circuit';$('tracking').textContent=d.trackingState||'WAITING';$('tracking').className='pill'+(d.trackingState==='TRACKING'?' on':'');"
                 + "$('vision').textContent=`confidence ${Number(d.confidence||0).toFixed(2)} · ${d.holes||0} holes`;$('mode').textContent=d.cvEnabled===false?'CV OFF':'CV ON';"
                 + "$('fps').textContent=Number(d.receivedFps||d.fps||0).toFixed(1);$('throughput').textContent=Number(d.payloadMbps||0).toFixed(2);$('jitter').textContent=Number(d.arrivalJitterMs||0).toFixed(1);"
-                + "$('stalls').innerHTML=`${d.stalls||0}<small>${(Number(d.stallDurationMs||0)/1000).toFixed(1)} s</small>`;$('ddrops').textContent=d.decoderDrops||0;$('sdrops').textContent=d.senderDrops||0;$('latency').textContent=d.processingMs||0;"
+                + "$('stalls').innerHTML=`${d.stalls||0}<small>${(Number(d.stallDurationMs||0)/1000).toFixed(1)} s</small>`;$('ddrops').textContent=d.decoderDrops||0;$('sdrops').textContent=d.senderDrops||0;$('sdropsLab').textContent=d.streamSource==='replay'?'Replay server drops':'Sender drops';$('latency').textContent=d.processingMs||0;"
                 + "$('coverage').textContent=Math.round((d.coverage||0)*100);$('fill').style.width=`${(d.coverage||0)*100}%`;"
                 + "$('nets').innerHTML=(d.nets||[]).map(n=>`<div class='net'><i style='background:${tone(n.state)}'></i>${esc(n.label)}<span>${esc(n.detail||n.state)}</span></div>`).join('');graph(d);$('agent').textContent=d.assistant||'—';$('glasses').textContent=d.glasses||'—';}catch(e){}setTimeout(tick,1000)}tick();"
                 + "</script></body></html>";

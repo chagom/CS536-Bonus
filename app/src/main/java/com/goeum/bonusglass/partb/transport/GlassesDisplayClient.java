@@ -64,7 +64,7 @@ public final class GlassesDisplayClient {
     public void showBoard(float[] left, float[] right, float[] hintLeft, float[] hintRight) {
         if (!overlayInFlight.compareAndSet(false, true)) return;
         String path = "/overlay?left=" + csv(left) + "&right=" + csv(right)
-                + (hintLeft != null && hintRight != null
+                + (hintLeft != null || hintRight != null
                 ? "&hintLeft=" + csv(hintLeft) + "&hintRight=" + csv(hintRight) : "");
         worker.execute(() -> {
             try {

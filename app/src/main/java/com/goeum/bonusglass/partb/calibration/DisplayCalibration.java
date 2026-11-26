@@ -123,6 +123,30 @@ public final class DisplayCalibration {
     }
 
     /**
+     * Camera windows are {centerX, centerY, size} on the sensor (0..1). A calibration made in
+     * the window's frame, re-expressed for the whole sensor.
+     */
+    public DisplayCalibration toSensor(double[] window) {
+        return forNewCameraWindow(1 / window[2], 1 / window[2],
+                -(window[0] - window[2] / 2) / window[2], -(window[1] - window[2] / 2) / window[2]);
+    }
+
+    /** A sensor calibration re-expressed for frames of the given window. */
+    public DisplayCalibration forWindow(double[] window) {
+        return forNewCameraWindow(window[2], window[2], window[0] - window[2] / 2, window[1] - window[2] / 2);
+    }
+
+    /** The same calibration with the display output moved by dx, dy. */
+    public DisplayCalibration shifted(double dx, double dy) {
+        double[] out = h.clone();
+        for (int c = 0; c < 3; c++) {
+            out[c] += dx * h[6 + c];
+            out[3 + c] += dy * h[6 + c];
+        }
+        return new DisplayCalibration(out);
+    }
+
+    /**
      * Maps a camera point to display coordinates.
      */
     public float[] map(float x, float y) {

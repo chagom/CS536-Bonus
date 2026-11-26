@@ -106,4 +106,25 @@ public class DisplayCalibrationTest {
                 new float[]{.4f, .4f}, new float[]{.6f, .6f});
         assertNull(DisplayCalibration.fit(line, line));
     }
+
+    @Test public void sensorAlignmentFollowsAnyWindowAndNudges() {
+        List<float[]> camera = new ArrayList<>(), display = new ArrayList<>();
+        for (float[] p : new float[][]{{.2f, .3f}, {.8f, .3f}, {.8f, .7f}, {.2f, .7f}, {.5f, .5f}}) {
+            camera.add(p);
+            display.add(new float[]{.1f + .9f * p[0], .2f + .6f * p[1]});
+        }
+        double[] window = {.6, .55, .4};
+        DisplayCalibration frame = DisplayCalibration.fit(camera, display);
+        DisplayCalibration sensor = frame.toSensor(window);
+        // Frame point (.25, .75) of the window is sensor point (.5, .65).
+        float[] a = frame.map(.25f, .75f), b = sensor.map(.5f, .65f);
+        assertEquals(a[0], b[0], 1e-5);
+        assertEquals(a[1], b[1], 1e-5);
+        float[] back = sensor.forWindow(window).map(.25f, .75f);
+        assertEquals(a[0], back[0], 1e-5);
+        assertEquals(a[1], back[1], 1e-5);
+        float[] moved = sensor.shifted(.05, -.02).map(.5f, .65f);
+        assertEquals(b[0] + .05, moved[0], 1e-5);
+        assertEquals(b[1] - .02, moved[1], 1e-5);
+    }
 }

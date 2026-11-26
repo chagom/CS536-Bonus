@@ -105,6 +105,15 @@ public final class CircuitSetupActivity extends AppCompatActivity {
                 + selectedCircuit.description + "\n\nDifficulty: "
                 + selectedCircuit.difficulty + "\nEstimated time: "
                 + selectedCircuit.estimatedTime);
+        android.widget.Button all = new android.widget.Button(this);
+        all.setText("Select all");
+        all.setOnClickListener(view -> {
+            boolean check = false;
+            for (CheckBox box : materialChecks) check |= !box.isChecked();
+            for (CheckBox box : materialChecks) box.setChecked(check);
+            all.setText(check ? "Clear all" : "Select all");
+        });
+        materialList.addView(all);
         for (String material : selectedCircuit.materials) {
             CheckBox checkBox = new CheckBox(this);
             checkBox.setText(material);

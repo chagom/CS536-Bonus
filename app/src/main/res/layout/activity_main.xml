@@ -522,6 +522,17 @@
             app:icon="@android:drawable/ic_menu_crop" />
 
         <Button
+            android:id="@+id/autoZoomButton"
+            style="@style/IconButton"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:layout_marginStart="6dp"
+            android:text="Zoom auto"
+            android:tooltipText="Zoom the camera in on the board by itself"
+            app:icon="@android:drawable/ic_menu_zoom" />
+
+        <Button
             android:id="@+id/boardOrientationButton"
             style="@style/IconButton"
             android:layout_width="0dp"

@@ -46,6 +46,7 @@ import com.goeum.bonusglass.partb.dashboard.ResearchDashboardServer;
 import com.goeum.bonusglass.partb.metrics.StreamMetrics;
 import com.goeum.bonusglass.partb.vision.BoardActivityMeter;
 import com.goeum.bonusglass.partb.calibration.DisplayCalibration;
+import com.goeum.bonusglass.partb.vision.AutoZoom;
 import com.goeum.bonusglass.partb.transport.GlassesDisplayClient;
 import com.goeum.bonusglass.partb.circuit.CircuitCatalog;
 import com.goeum.bonusglass.partb.circuit.CircuitDefinition;
@@ -116,7 +117,6 @@ public class MainActivity extends AppCompatActivity {
     private TextView detectedPartsList;
     private Button demoModeButton;
     private volatile boolean emptyBoardCaptured;   // this session
-    private volatile boolean labelsFlipNoticed;
     private volatile boolean positivePinned, groundPinned;   // supply lead recorded, no longer re-read
     private int positiveSteady, groundSteady;   // frames in a row the lead was read in one place
     private static final int PIN_SIGHTINGS = 10, MOVE_SIGHTINGS = 20;
@@ -279,6 +279,9 @@ public class MainActivity extends AppCompatActivity {
     private boolean visionAnalysisEnabled = true;
     private volatile double latestStreamFps;
     private final StreamMetrics streamMetrics = new StreamMetrics();
+    // Replay behind a public URL: sent as X-Access-Code. Launch extra only, never saved or logged.
+    private volatile String streamAccessCode;
+    private volatile String streamSource = "unknown";   // live-glasses or replay (X-Stream-Source) once connected
     private ResearchDashboardServer dashboardServer;
     private static final long TRACKING_SAMPLE_INTERVAL_MS = 250L;
     // Frames with a fitted hole grid, about 20 seconds at the measured analysis rate.
@@ -296,6 +299,11 @@ public class MainActivity extends AppCompatActivity {
     private static final int AGENT_STILL_HEIGHT = 900;
     private static final int SNAPSHOT_PORT = 8082;
     private volatile String snapshotUrl;
+    // Digital zoom that follows the board (real glasses only).
+    private volatile AutoZoom autoZoom;
+    private volatile String cameraControlUrl;
+    private boolean autoZoomOn = true;
+    private Button autoZoomButton;
     // The stream can drop (USB hiccup, glasses busy); reconnect on our own unless the user
     // pressed Disconnect. Frames are what everything else waits for.
     private volatile boolean userDisconnected;
@@ -305,15 +313,24 @@ public class MainActivity extends AppCompatActivity {
 
     // Registration of the see-through display with the real board (one homography per eye).
     private static final String CALIBRATION_PREFS = "glasses_calibration";
-    private static final String[] EYES = {"left_v2", "right_v2"};
+    // Saved for the whole sensor, so any zoom reuses it; the per-eye nudge corrects the distance
+    // to the board, which changes from place to place.
+    private static final String[] EYES = {"left_sensor", "right_sensor"};
+    private static final int NUDGE = 2;   // calibrationEye while nudging
     private static final String[] EYE_NAMES = {"left", "right"};
     // Width / height of the unrotated video frame and of one eye's drawing area on the X3 Pro
     // (640 x 399 px below the status strip).
     private static final float CAMERA_ASPECT = 1280f / 960f;
     private static final float EYE_DISPLAY_ASPECT = 640f / 399f;
-    private static final long CALIBRATION_SAMPLE_WINDOW_MS = 600L;
+    private static final long CALIBRATION_SAMPLE_WINDOW_MS = 1500L;   // frames are analyzed about every 0.6 s
+    private static final long CALIBRATION_LAG_MS = 500L;
+    private static final double MAX_NUDGE = .35;
     private volatile GlassesDisplayClient glassesDisplay;
-    private final DisplayCalibration[] eyeCalibrations = new DisplayCalibration[2];
+    private final DisplayCalibration[] eyeCalibrations = new DisplayCalibration[2];   // for the current window
+    private final DisplayCalibration[] sensorCalibrations = new DisplayCalibration[2];
+    private final double[][] nudges = new double[2][2];
+    private volatile double[] cameraWindowNow = {.5, .5, 1};
+    private volatile String overlayEye = "right";   // left, right or both; pref overlay_eye
     private final java.util.ArrayDeque<float[]> recentBoardCenters = new java.util.ArrayDeque<>();
     private View calibrationPanel;
     private TextView calibrationInstruction;
@@ -385,8 +402,30 @@ public class MainActivity extends AppCompatActivity {
         Button resetWireDetectionButton = findViewById(R.id.resetWireDetectionButton);
         calibrationPanel = findViewById(R.id.calibrationPanel);
         calibrationInstruction = findViewById(R.id.calibrationInstruction);
-        findViewById(R.id.calibrateGlassesButton).setOnClickListener(view -> startCalibration());
+        findViewById(R.id.calibrateGlassesButton).setOnClickListener(view -> startCalibration(false));
+        findViewById(R.id.calibrateGlassesButton).setOnLongClickListener(view -> {
+            startCalibration(true);
+            return true;
+        });
         findViewById(R.id.fitCameraButton).setOnClickListener(view -> fitCameraToGlassesScreen());
+        autoZoomButton = findViewById(R.id.autoZoomButton);
+        autoZoomOn = getSharedPreferences(BOARD_PREFS, MODE_PRIVATE).getBoolean("auto_zoom", true);
+        streamAccessCode = getIntent().getStringExtra("assembly.stream_code");
+        String eyeExtra = getIntent().getStringExtra("assembly.overlay_eye");   // left / right / both
+        if (eyeExtra != null) getSharedPreferences(CALIBRATION_PREFS, MODE_PRIVATE).edit().putString("overlay_eye", eyeExtra).apply();
+        String zoomExtra = getIntent().getStringExtra("assembly.auto_zoom");   // field trials: on / off
+        if (zoomExtra != null) {
+            autoZoomOn = zoomExtra.equals("on");
+            getSharedPreferences(BOARD_PREFS, MODE_PRIVATE).edit().putBoolean("auto_zoom", autoZoomOn).apply();
+        }
+        autoZoomButton.setText(autoZoomOn ? "Zoom auto" : "Zoom off");
+        autoZoomButton.setOnClickListener(view -> {
+            autoZoomOn = !autoZoomOn;
+            getSharedPreferences(BOARD_PREFS, MODE_PRIVATE).edit().putBoolean("auto_zoom", autoZoomOn).apply();
+            autoZoomButton.setText(autoZoomOn ? "Zoom auto" : "Zoom off");
+            if (autoZoomOn) startAutoZoom();
+            else new Thread(this::stopAutoZoom, "auto-zoom").start();
+        });
         if (visionAvailable && resistorDetector.loadBaseline(getFilesDir(), BOARD_COLUMNS)) {
             Log.i("ResistorDetector", "Loaded saved empty-board baseline");
         }
@@ -405,7 +444,6 @@ public class MainActivity extends AppCompatActivity {
             boardTrackingOverlay.setResistorDetection(null);
             powerDetector.reset();
             latestPower = null;
-            labelsFlipNoticed = false;
             boardTrackingOverlay.setNotice(null);
             jumperDetector.reset();
             latestJumpers = new ArrayList<>();
@@ -413,7 +451,16 @@ public class MainActivity extends AppCompatActivity {
             latestParts = null;
             forgetSightings();
         });
-        findViewById(R.id.calibrationOkButton).setOnClickListener(view -> confirmCalibrationPoint());
+        findViewById(R.id.calibrationOkButton).setOnClickListener(view -> {
+            // The video runs behind the head: use frames that arrive after the press.
+            long pressedAt = SystemClock.elapsedRealtime();
+            view.setEnabled(false);
+            calibrationInstruction.setText("Hold still…");
+            view.postDelayed(() -> {
+                view.setEnabled(true);
+                confirmCalibrationPoint(pressedAt + CALIBRATION_LAG_MS);
+            }, CALIBRATION_LAG_MS + 1300);
+        });
         findViewById(R.id.calibrationCancelButton).setOnClickListener(view -> finishCalibration(false));
         loadCalibration();
         deviceName = findViewById(R.id.deviceName);
@@ -575,6 +622,7 @@ public class MainActivity extends AppCompatActivity {
         startTapToTalkLoop(voice, connectionId);
         sentGlassesPartsList = null;   // a new connection has shown nothing yet
         if (eyeCalibrations[0] != null) glassesDisplay.setSeeThrough(true);
+        startAutoZoom();
 
         final int session = connectionId;
         status.setText("Connecting...");
@@ -707,7 +755,10 @@ public class MainActivity extends AppCompatActivity {
 
             try {
                 streamMetrics.reset();
+                streamSource = "unknown";
                 c = (HttpURLConnection) url.openConnection();
+                String code = streamAccessCode;
+                if (code != null) c.setRequestProperty("X-Access-Code", code);
                 c.setConnectTimeout(5000);
                 c.setReadTimeout(5000);
 
@@ -778,6 +829,8 @@ public class MainActivity extends AppCompatActivity {
 
                 try (DataInputStream input = new DataInputStream(
                         new BufferedInputStream(c.getInputStream()))) {
+                    String source = c.getHeaderField("X-Stream-Source");   // the glasses send none
+                    streamSource = source == null ? "live-glasses" : source;
 
                     while (connectionId == session) {
                         int size = input.readInt();
@@ -875,6 +928,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void disconnect() {
+        if (autoZoom != null) new Thread(this::stopAutoZoom, "auto-zoom").start();
         connectionId++;
         glassesVoice = null;
         latestStreamFps = 0;
@@ -933,10 +987,13 @@ public class MainActivity extends AppCompatActivity {
             Bitmap sample = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             try {
                 PixelCopy.request(surface, sample, copyResult -> {
+                    AutoZoom zoom = autoZoom;
                     if (copyResult == PixelCopy.SUCCESS && connectionId == session
-                            && generation == trackingGeneration) {
+                            && generation == trackingGeneration
+                            && (zoom == null || !zoom.settling(SystemClock.elapsedRealtime()))) {
                         lastFrameAtMs = SystemClock.elapsedRealtime();
                         BoardTrackingResult result = boardTracker.analyze(sample);
+                        followBoard(zoom, result);
                         boolean baselineCaptured = false;
                         ResistorDetectionResult resistorResult = null;
                         long stageStart = SystemClock.elapsedRealtime();
@@ -1000,7 +1057,6 @@ public class MainActivity extends AppCompatActivity {
                             latestPower = power;
                             latestRailGuides = railGuides(lattice, power.stripes);
                             Log.i("PowerDetector", power.summary() + " | " + power.detail);
-                            noteLabelsFlipped();
                             ResistorDetectionResult knownResistor = resistorResult.detected
                                     ? resistorResult : null;
                             jumperDetector.setExcludedAreas(partAreas(lattice));
@@ -1344,18 +1400,6 @@ public class MainActivity extends AppCompatActivity {
         if (line.equals(lastVerdictLog)) return;
         lastVerdictLog = line;
         Log.i("CircuitProgress", line);
-    }
-
-    /** The printed red rail lines say the hole labels are turned around: say so once. */
-    private void noteLabelsFlipped() {
-        if (labelsFlipNoticed || !Boolean.TRUE.equals(powerDetector.labelsLookFlipped())) return;
-        labelsFlipNoticed = true;
-        Log.i("PowerDetector", "red rail lines say the hole labels are turned around");
-        runOnUiThread(() -> {
-            assistantMessage.setText("B·BOT · Looks like the hole labels are turned around. "
-                    + "Tap \"Labels\" to flip them.");
-            boardTrackingOverlay.setNotice("Hole labels look turned around");
-        });
     }
 
     /** Runs on the tracking thread. Without a fitted grid, nothing can be said about any part. */
@@ -1873,7 +1917,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** Runs on the tracking thread: remembers board centers and draws the outline in the glasses. */
+    /** Runs on the tracking thread: remembers board centers (sensor units) and draws the outline in the glasses. */
     private void updateGlassesOverlay(BoardTrackingResult result) {
         long now = SystemClock.elapsedRealtime();
         synchronized (recentBoardCenters) {
@@ -1883,7 +1927,10 @@ public class MainActivity extends AppCompatActivity {
                     cx += result.boardCorners[i * 2] / 4f;
                     cy += result.boardCorners[i * 2 + 1] / 4f;
                 }
-                recentBoardCenters.addLast(new float[]{now, cx, cy});
+                // On the sensor, so a zoom change in between does not matter.
+                double[] w = cameraWindowNow;
+                recentBoardCenters.addLast(new float[]{now, (float) (w[0] - w[2] / 2 + cx * w[2]),
+                        (float) (w[1] - w[2] / 2 + cy * w[2])});
             }
             while (!recentBoardCenters.isEmpty()
                     && now - recentBoardCenters.peekFirst()[0] > CALIBRATION_SAMPLE_WINDOW_MS) {
@@ -1891,13 +1938,16 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         GlassesDisplayClient display = glassesDisplay;
-        DisplayCalibration left = eyeCalibrations[0], right = eyeCalibrations[1];
-        if (display == null || left == null || right == null || calibrationEye >= 0) return;
+        // Drawn in one eye by default: two outlines at a fixed display distance double up.
+        DisplayCalibration left = overlayEye.equals("right") ? null : eyeCalibrations[0];
+        DisplayCalibration right = overlayEye.equals("left") ? null : eyeCalibrations[1];
+        if (display == null || (left == null && right == null) || calibrationEye >= 0) return;
         if (result.hasDisplayPose()) {
             float[] outline = result.outlineOrBoard();
             float[] hint = hintFrameCorners;
-            display.showBoard(left.mapAll(outline), right.mapAll(outline),
-                    hint == null ? null : left.mapAll(hint), hint == null ? null : right.mapAll(hint));
+            display.showBoard(left == null ? null : left.mapAll(outline), right == null ? null : right.mapAll(outline),
+                    hint == null || left == null ? null : left.mapAll(hint),
+                    hint == null || right == null ? null : right.mapAll(hint));
             boardOverlayShown = true;
         } else if (boardOverlayShown) {
             display.clearBoard();
@@ -1909,22 +1959,63 @@ public class MainActivity extends AppCompatActivity {
         android.content.SharedPreferences prefs =
                 getSharedPreferences(CALIBRATION_PREFS, MODE_PRIVATE);
         for (int eye = 0; eye < 2; eye++) {
-            eyeCalibrations[eye] = DisplayCalibration.parse(prefs.getString(EYES[eye], null));
+            sensorCalibrations[eye] = DisplayCalibration.parse(prefs.getString(EYES[eye], null));
+            nudges[eye][0] = prefs.getFloat(EYES[eye] + "_dx", 0);
+            nudges[eye][1] = prefs.getFloat(EYES[eye] + "_dy", 0);
+        }
+        overlayEye = prefs.getString("overlay_eye", "right");
+        useCameraWindow(cameraWindowNow);
+    }
+
+    /** The glasses now send this window: re-express the alignment for its frames. */
+    private void useCameraWindow(double[] window) {
+        cameraWindowNow = window.clone();
+        for (int eye = 0; eye < 2; eye++) {
+            DisplayCalibration sensor = sensorCalibrations[eye];
+            eyeCalibrations[eye] = sensor == null ? null
+                    : sensor.shifted(nudges[eye][0], nudges[eye][1]).forWindow(window);
         }
     }
 
-    private void startCalibration() {
+    private void saveCalibration() {
+        android.content.SharedPreferences.Editor editor = getSharedPreferences(CALIBRATION_PREFS, MODE_PRIVATE).edit();
+        for (int eye = 0; eye < 2; eye++) {
+            if (sensorCalibrations[eye] != null) editor.putString(EYES[eye], sensorCalibrations[eye].serialize());
+            editor.putFloat(EYES[eye] + "_dx", (float) nudges[eye][0]).putFloat(EYES[eye] + "_dy", (float) nudges[eye][1]);
+        }
+        editor.apply();
+    }
+
+    /** full: the 2 x 5 point alignment; otherwise a one-tap nudge once an alignment exists. */
+    private void startCalibration(boolean full) {
         if (glassesDisplay == null || latestTrackingResult == null) {
             assistantMessage.setText("B·BOT · Connect the glasses video first, then I can help.");
             return;
         }
-        calibrationEye = 0;
+        boolean nudge = !full && (overlayEye.equals("left") || sensorCalibrations[1] != null)
+                && (overlayEye.equals("right") || sensorCalibrations[0] != null);
+        // Only the eye(s) the outline is drawn in.
+        calibrationEye = nudge ? NUDGE : overlayEye.equals("right") ? 1 : 0;
         calibrationTarget = 0;
         calibrationCamera.clear();
         calibrationDisplay.clear();
         glassesDisplay.clearBoard();
         glassesDisplay.setSeeThrough(true);
         calibrationPanel.setVisibility(View.VISIBLE);
+        calibrationPanel.post(() -> {
+            View root = ((android.view.ViewGroup) findViewById(android.R.id.content)).getChildAt(0);
+            if (root instanceof android.widget.ScrollView) {
+                ((android.widget.ScrollView) root).smoothScrollTo(0, calibrationPanel.getBottom());
+            }
+        });
+        if (nudge) {
+            glassesDisplay.showCross(overlayEye, .5f, .5f);
+            calibrationInstruction.setText(String.format(Locale.US, "Quick check · Looking with %s, put the "
+                    + "yellow cross on the middle of the board and press OK. (Hold Align for a full alignment.)",
+                    overlayEye.equals("both") ? "both eyes" : "your " + overlayEye + " eye"));
+            narrator.speak("nudge-start", "Put the yellow cross on the middle of the board, then press OK.", true);
+            return;
+        }
         narrator.speak("calibration-start", "Let's line up the glasses with your board. "
                 + "Close one eye as shown, put the yellow cross on the middle of the board, "
                 + "then press OK on the phone.", true);
@@ -1942,20 +2033,60 @@ public class MainActivity extends AppCompatActivity {
                 calibrationEye == 0 ? "right" : "left"));
     }
 
-    private void confirmCalibrationPoint() {
+    /** Either volume key presses OK while aligning, so the wearer need not find the button. */
+    @Override public boolean onKeyDown(int keyCode, android.view.KeyEvent event) {
+        boolean volume = keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP
+                || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN;
+        if (volume && calibrationEye >= 0) {
+            View ok = findViewById(R.id.calibrationOkButton);
+            if (ok.isEnabled() && event.getRepeatCount() == 0) ok.performClick();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    /** Uses the board centers analyzed since sinceMs. */
+    private void confirmCalibrationPoint(long sinceMs) {
         if (calibrationEye < 0) return;
         float sumX = 0, sumY = 0;
         int count = 0;
         synchronized (recentBoardCenters) {
             for (float[] center : recentBoardCenters) {
+                if (center[0] < sinceMs) continue;
                 sumX += center[1];
                 sumY += center[2];
                 count++;
             }
         }
         if (count < 2) {
-            calibrationInstruction.setText("I can't see the board right now. Keep it in view, "
-                    + "hold still for a moment, and press OK again.");
+            calibrationInstruction.setText("I couldn't see the board (or the video lagged). Keep it in view, "
+                + "hold still, and press OK again.");
+            return;
+        }
+        if (calibrationEye == NUDGE) {
+            double[][] next = new double[2][2];
+            for (int eye = 0; eye < 2; eye++) {
+                if (sensorCalibrations[eye] == null) continue;
+                float[] seen = sensorCalibrations[eye].map(sumX / count, sumY / count);
+                next[eye][0] = .5 - seen[0];
+                next[eye][1] = .5 - seen[1];
+                if (!overlayEye.equals(EYE_NAMES[1 - eye]) && Math.hypot(next[eye][0], next[eye][1]) > MAX_NUDGE) {
+                    // Too far off to patch: go straight on to the full alignment.
+                    narrator.speak("nudge-full", "That's quite far off, so let's do the full alignment.", true);
+                    calibrationEye = overlayEye.equals("right") ? 1 : 0;
+                    calibrationTarget = 0;
+                    calibrationCamera.clear();
+                    calibrationDisplay.clear();
+                    showCalibrationTarget();
+                    return;
+                }
+            }
+            for (int eye = 0; eye < 2; eye++) nudges[eye] = next[eye];
+            Log.i("GlassesCalibration", String.format(Locale.US, "nudge left %.3f,%.3f right %.3f,%.3f",
+                    nudges[0][0], nudges[0][1], nudges[1][0], nudges[1][1]));
+            saveCalibration();
+            useCameraWindow(cameraWindowNow);
+            finishCalibration(true);
             return;
         }
         calibrationCamera.add(new float[]{sumX / count, sumY / count});
@@ -1980,14 +2111,15 @@ public class MainActivity extends AppCompatActivity {
         Log.i("GlassesCalibration", String.format(Locale.US, "%s eye rms=%.3f pairs=%s -> %s",
                 EYE_NAMES[calibrationEye], error, pointsText(calibrationCamera),
                 pointsText(calibrationDisplay)));
-        eyeCalibrations[calibrationEye] = fitted;
-        getSharedPreferences(CALIBRATION_PREFS, MODE_PRIVATE).edit()
-                .putString(EYES[calibrationEye], fitted.serialize()).apply();
+        sensorCalibrations[calibrationEye] = fitted;
+        nudges[calibrationEye][0] = nudges[calibrationEye][1] = 0;
+        saveCalibration();
+        useCameraWindow(cameraWindowNow);
         calibrationEye++;
         calibrationTarget = 0;
         calibrationCamera.clear();
         calibrationDisplay.clear();
-        if (calibrationEye < EYES.length) {
+        if (calibrationEye < EYES.length && overlayEye.equals("both")) {
             narrator.speak("calibration-next-eye", "Now the other eye.", true);
             showCalibrationTarget();
         } else {
@@ -2003,6 +2135,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void finishCalibration(boolean completed) {
         calibrationEye = -1;
+        startAutoZoom();
         calibrationPanel.setVisibility(View.GONE);
         GlassesDisplayClient display = glassesDisplay;
         if (display != null) display.hideCross();
@@ -2023,9 +2156,8 @@ public class MainActivity extends AppCompatActivity {
      * so it stays valid without redoing it. Needs both eyes aligned first.
      */
     private void fitCameraToGlassesScreen() {
-        DisplayCalibration left = eyeCalibrations[0], right = eyeCalibrations[1];
         String url = snapshotUrl;
-        if (left == null || right == null || url == null) {
+        if (sensorCalibrations[0] == null || sensorCalibrations[1] == null || url == null) {
             assistantMessage.setText("B·BOT · Connect the glasses and tap Align first.");
             return;
         }
@@ -2033,18 +2165,14 @@ public class MainActivity extends AppCompatActivity {
         assistantMessage.setText("B·BOT · Fitting the camera to the glasses screen, one sec…");
         new Thread(() -> {
             try {
-                // Current window: "zoom=2.00 down=1.00 right=0.10"
-                java.util.Map<String, Double> now = parseCameraSettings(httpGet(base + "/camera"));
-                double zoom = now.get("zoom"), down = now.get("down"), side = now.get("right");
-                double[] window = cameraWindow(zoom, down, side);   // {centerX, centerY, size} in sensor units
-
+                stopAutoZoom();
                 // Display corners and center of both eyes, in sensor coordinates.
                 double minX = 1, minY = 1, maxX = 0, maxY = 0;
-                for (DisplayCalibration eye : new DisplayCalibration[]{left, right}) {
+                for (int eye = 0; eye < 2; eye++) {
+                    DisplayCalibration sensor = sensorCalibrations[eye].shifted(nudges[eye][0], nudges[eye][1]);
                     for (float[] corner : new float[][]{{0, 0}, {1, 0}, {1, 1}, {0, 1}}) {
-                        float[] frame = eye.cameraPoint(corner[0], corner[1]);
-                        double sx = window[0] - window[2] / 2 + frame[0] * window[2];
-                        double sy = window[1] - window[2] / 2 + frame[1] * window[2];
+                        float[] point = sensor.cameraPoint(corner[0], corner[1]);
+                        double sx = point[0], sy = point[1];
                         minX = Math.min(minX, sx); maxX = Math.max(maxX, sx);
                         minY = Math.min(minY, sy); maxY = Math.max(maxY, sy);
                     }
@@ -2059,18 +2187,7 @@ public class MainActivity extends AppCompatActivity {
                 httpGet(String.format(Locale.US, "%s/camera?zoom=%.3f&down=%.3f&right=%.3f",
                         base, newZoom, newDown, newRight));
 
-                // old frame = (newWindowOrigin - oldWindowOrigin + new frame * newSize) / oldSize
-                double[] fresh = cameraWindow(newZoom, newDown, newRight);
-                double scale = fresh[2] / window[2];
-                double offsetX = ((fresh[0] - fresh[2] / 2) - (window[0] - window[2] / 2)) / window[2];
-                double offsetY = ((fresh[1] - fresh[2] / 2) - (window[1] - window[2] / 2)) / window[2];
-                android.content.SharedPreferences.Editor editor =
-                        getSharedPreferences(CALIBRATION_PREFS, MODE_PRIVATE).edit();
-                for (int eye = 0; eye < 2; eye++) {
-                    eyeCalibrations[eye] = eyeCalibrations[eye].forNewCameraWindow(scale, scale, offsetX, offsetY);
-                    editor.putString(EYES[eye], eyeCalibrations[eye].serialize());
-                }
-                editor.apply();
+                useCameraWindow(cameraWindow(newZoom, newDown, newRight));
                 String message = String.format(Locale.US, "Camera fitted to the glasses screen "
                         + "(zoom %.1f). Look at the board inside the glasses screen.", newZoom);
                 Log.i("FitCamera", message + String.format(Locale.US, " down=%.2f right=%.2f",
@@ -2079,12 +2196,104 @@ public class MainActivity extends AppCompatActivity {
                     assistantMessage.setText("B·BOT · " + message);
                     narrator.speak("fit-camera-" + System.nanoTime(), "Done, the camera now matches the glasses screen.", true);
                 });
+                startAutoZoom();
             } catch (Exception error) {
                 Log.w("FitCamera", "Could not fit the camera", error);
                 runOnUiThread(() -> assistantMessage.setText(
                         "B·BOT · Hmm, I couldn't reach the glasses to change the camera."));
             }
         }, "fit-camera").start();
+    }
+
+    /** Largest side of the board outline as a share of the frame, 0 when not seen. */
+    private static double boardFill(BoardTrackingResult tracking) {
+        float[] c = tracking == null || !tracking.hasReliablePose() ? null : tracking.outlineOrBoard();
+        if (c == null) return 0;
+        float minX = 1, minY = 1, maxX = 0, maxY = 0;
+        for (int i = 0; i + 1 < c.length; i += 2) {
+            minX = Math.min(minX, c[i]); maxX = Math.max(maxX, c[i]);
+            minY = Math.min(minY, c[i + 1]); maxY = Math.max(maxY, c[i + 1]);
+        }
+        return Math.max(maxX - minX, maxY - minY);
+    }
+
+    /**
+     * Reads the glasses' camera window (the alignment follows it) and starts following the board
+     * when auto zoom is on. Replays do not answer /camera and keep the whole-sensor window.
+     */
+    private void startAutoZoom() {
+        String url = snapshotUrl;
+        if (url == null || calibrationEye >= 0 || autoZoom != null) return;
+        String base = url.substring(0, url.lastIndexOf('/'));
+        int session = connectionId;
+        new Thread(() -> {
+            try {
+                android.content.SharedPreferences prefs = getSharedPreferences(BOARD_PREFS, MODE_PRIVATE);
+                // A session that ended zoomed in left the wearer's view here.
+                String saved = prefs.getString("zoom_base", null);
+                if (saved != null) httpGet(base + "/camera?" + saved.trim().replace(' ', '&'));
+                String reply = httpGet(base + "/camera");
+                if (!reply.contains("zoom=") || session != connectionId) return;
+                java.util.Map<String, Double> now = parseCameraSettings(reply);
+                double[] window = cameraWindow(now.get("zoom"), now.get("down"), now.get("right"));
+                useCameraWindow(window);
+                cameraControlUrl = base;
+                if (!autoZoomOn) return;
+                prefs.edit().putString("zoom_base", reply.trim()).apply();
+                autoZoom = new AutoZoom(window);
+                Log.i("AutoZoom", "following the board from " + reply.trim());
+            } catch (Exception error) {
+                Log.i("AutoZoom", "no camera control: " + error.getMessage());
+            }
+        }, "auto-zoom").start();
+    }
+
+    /** Puts the wearer's view back. Blocks on the network: not on the UI thread. */
+    private void stopAutoZoom() {
+        AutoZoom zoom = autoZoom;
+        autoZoom = null;
+        if (zoom == null) return;
+        useCameraWindow(zoom.base());
+        try {
+            if (!zoom.atBase()) httpGet(cameraControlUrl + "/camera?" + cameraQuery(zoom.base()));
+            getSharedPreferences(BOARD_PREFS, MODE_PRIVATE).edit().remove("zoom_base").apply();
+            Log.i("AutoZoom", "back to the wearer's view");
+        } catch (Exception error) {
+            Log.w("AutoZoom", "could not restore the camera window", error);
+        }
+    }
+
+    /** Runs on the tracking thread with every analyzed frame. */
+    private void followBoard(AutoZoom zoom, BoardTrackingResult result) {
+        if (zoom == null || calibrationEye >= 0) return;
+        float[] board = result.hasReliablePose() ? result.outlineOrBoard() : null;
+        double[] next = zoom.update(board, SystemClock.elapsedRealtime());
+        if (next == null) return;
+        useCameraWindow(next);
+        // Frame positions from the old window no longer apply.
+        boardTracker.reset();
+        latestLattice = null;
+        activityMeter.reset();
+        String query = cameraQuery(next);
+        Log.i("AutoZoom", String.format(Locale.US, "%s (board %s)", query,
+                board == null ? "lost" : "seen"));
+        String url = cameraControlUrl;
+        new Thread(() -> {
+            try {
+                httpGet(url + "/camera?" + query);
+            } catch (Exception error) {
+                Log.w("AutoZoom", "could not set the camera window", error);
+            }
+        }, "auto-zoom").start();
+    }
+
+    /** The glasses' zoom/down/right for a window, the inverse of {@link #cameraWindow}. */
+    private String cameraQuery(double[] window) {
+        double travel = (1 - window[2]) / 2;
+        double a = travel <= 0 ? 0 : clamp((window[0] - .5) / travel);
+        double b = travel <= 0 ? 0 : clamp((window[1] - .5) / travel);
+        double down = videoRotation == 90 ? a : b, right = videoRotation == 90 ? -b : a;
+        return String.format(Locale.US, "zoom=%.3f&down=%.3f&right=%.3f", 1 / window[2], down, right);
     }
 
     /** Camera window {centerX, centerY, size} on the sensor, mirroring the glasses app's math. */
@@ -2922,6 +3131,11 @@ public class MainActivity extends AppCompatActivity {
                     ? 0 : tracking.holeCenters.length / 2);
             root.put("processingMs", tracking == null ? 0 : tracking.processingTimeMs);
             root.put("cvEnabled", visionAnalysisEnabled);
+            root.put("gridFitted", latestLattice != null);
+            AutoZoom zoom = autoZoom;
+            root.put("autoZoom", zoom != null);
+            root.put("zoom", zoom == null ? 0 : 1 / zoom.window()[2]);
+            root.put("boardFill", boardFill(tracking));
             root.put("fps", latestStreamFps);
             StreamMetrics.Snapshot stream = streamMetrics.snapshot();
             root.put("receivedFps", stream.receivedFps);
@@ -2930,7 +3144,8 @@ public class MainActivity extends AppCompatActivity {
             root.put("stalls", stream.stalls);
             root.put("stallDurationMs", stream.stallDurationMs);
             root.put("decoderDrops", stream.decoderDrops);
-            root.put("senderDrops", stream.senderDrops);
+            root.put("senderDrops", stream.senderDrops);   // drops at the source: glasses sender or replay server
+            root.put("streamSource", streamSource);
             root.put("receivedFrames", stream.receivedFrames);
             root.put("assistant", assistantMessage == null ? "Waiting for session state."
                     : assistantMessage.getText().toString().replaceFirst("^Assistant( asks)? · ", ""));

@@ -218,18 +218,6 @@ public final class PowerLeadDetector {
         return outer > inner;
     }
 
-    /**
-     * True when both sides' red lines are the reverse of this kit's board (+ is RA2 and RJ1):
-     * the hole labels are probably turned around. Null until both sides are known.
-     */
-    public synchronized Boolean labelsLookFlipped() {
-        Boolean a = plusOuter(false), j = plusOuter(true);
-        if (a == null || j == null) return null;
-        if (!a && j) return true;
-        if (a && !j) return false;
-        return null;
-    }
-
     /** The + rail line on a side ("RA1".."RJ2") once the red lines agree, else null. */
     public synchronized String positiveLine(boolean jSide) {
         Boolean outer = plusOuter(jSide);
@@ -241,7 +229,7 @@ public final class PowerLeadDetector {
         return lead == null ? null : new Lead(supplyRailHole(lead.railHole, positive), lead.framePoint);
     }
 
-    /** The rail line of that polarity, from the printed red line once known, else the kit's board. */
+    /** The rail line of that polarity, from the printed red line once known, else the kit's board. Boards print + on either line. */
     private String supplyRailHole(String railHole, boolean positive) {
         boolean jSide = railHole.startsWith("RJ");
         Boolean outer = plusOuter(jSide);

@@ -38,6 +38,10 @@ def say(text):
     subprocess.run(["say", "-v", "Samantha", text], check=False)
 
 
+def glasses_plugged():
+    return any(line.startswith(GLASSES) and line.endswith("device") for line in adb("devices").splitlines())
+
+
 def phone_serial():
     if os.environ.get("PHONE"):
         return os.environ["PHONE"]
@@ -74,6 +78,60 @@ def join_glasses_group(phone):
     sys.exit("The phone did not join the glasses' Wi-Fi Direct group.")
 
 
+def run_uplink(args, phone):
+    """Uplink runs: the phone streams a clip to tools/uplink_receiver.py on the VM (port 9082).
+    VM_SSH is "user@host" for the key in VM_SSH_KEY (default ~/.ssh/bonusglass_azure); the
+    access code comes from REPLAY_ACCESS_CODE. Saves run-NN.up-phone.csv/.txt, run-NN.up-vm.csv
+    and run-NN.json."""
+    target, code = os.environ.get("VM_SSH"), os.environ.get("REPLAY_ACCESS_CODE")
+    if not target or not code:
+        sys.exit("--direction up needs VM_SSH and REPLAY_ACCESS_CODE.")
+    key = os.environ.get("VM_SSH_KEY", os.path.expanduser("~/.ssh/bonusglass_azure"))
+    ssh = ["ssh", "-i", key, "-o", "ConnectTimeout=15", target]
+    host = target.split("@")[1]
+    clip = os.path.basename(args.clip)
+    # The clip goes into the app's files with run-as (shell cannot write there).
+    with open(os.path.join(os.path.dirname(ROOT), args.clip), "rb") as f:
+        subprocess.run(["adb", "-s", phone, "exec-in", f"run-as {APP} sh -c 'mkdir -p files/uplink; cat > files/uplink/{clip}'"],
+                       stdin=f, check=True)
+    out_dir = os.path.join(ROOT, "raw", args.condition)
+    os.makedirs(out_dir, exist_ok=True)
+    first = 1 + sum(1 for name in os.listdir(out_dir) if name.endswith(".json"))
+    for run in range(first, first + args.runs):
+        say(f"Uplink run {run}.")
+        before = set(subprocess.run(ssh + ["ls ~/uplink"], capture_output=True, text=True).stdout.split())
+        started = time.time()
+        result = subprocess.run(["adb", "-s", phone, "shell", "am", "instrument", "-w", "-e", "class", f"{APP}.UplinkTrial",
+                                 "-e", "host", host, "-e", "port", "9082", "-e", "code", code,
+                                 "-e", "seconds", str(args.seconds), "-e", "clip", clip,
+                                 f"{APP}.test/androidx.test.runner.AndroidJUnitRunner"],
+                                capture_output=True, text=True).stdout
+        name = os.path.join(out_dir, f"run-{run:02d}")
+        for remote, local in (("phone.csv", ".up-phone.csv"), ("phone.txt", ".up-phone.txt")):
+            with open(name + local, "w") as f:
+                f.write(adb("exec-out", "run-as", APP, "cat", f"files/uplink/{remote}", serial=phone))
+        time.sleep(2)
+        after = subprocess.run(ssh + ["ls ~/uplink"], capture_output=True, text=True).stdout.split()
+        new = sorted(set(after) - before)
+        if new:
+            with open(name + ".up-vm.csv", "w") as f:
+                f.write(subprocess.run(ssh + [f"cat ~/uplink/{new[-1]}"], capture_output=True, text=True).stdout)
+        meta = {"condition": args.condition, "run": run, "start_unix": started, "seconds": args.seconds,
+                "direction": "up", "network": args.network, "phone_ssid": ssid(phone), "vm": host,
+                "clip": clip, "ok": "OK (1 test)" in result}
+        if args.ask_radio:
+            say("What did the iPhone show?")
+            answer = ""
+            while answer not in ("5", "l", "m"):
+                answer = input(f"  run {run}: iPhone showed 5 = 5G only, l = LTE only, m = both: ").strip().lower()
+            meta["radio"] = {"5": "5G", "l": "LTE", "m": "mixed"}[answer]
+        with open(name + ".json", "w") as f:
+            json.dump(meta, f, indent=1)
+        print(f"  saved {name}.up-* ({'ok' if meta['ok'] else 'FAILED'}, {meta['phone_ssid']})", flush=True)
+        time.sleep(3)
+    say("All runs done.")
+
+
 def fetch(url, timeout=5):
     try:
         with urllib.request.urlopen(url, timeout=timeout) as reply:
@@ -94,9 +152,17 @@ def main():
     parser.add_argument("--ask-radio", action="store_true",
                         help="after each run, ask what the tethering iPhone showed (5G, LTE or both)")
     parser.add_argument("--url", help="stream URL for --network remote, e.g. https://….trycloudflare.com/h264")
+    parser.add_argument("--assistant", help="assistant server URL (the VM tunnel, e.g. http://<vm>:9095); "
+                        "its code comes from AGENT_ACCESS_CODE. Without it the assistant URL points nowhere.")
+    parser.add_argument("--direction", choices=["down", "up"], default="down",
+                        help="up: the phone sends --clip to the VM's uplink receiver (needs VM_SSH)")
+    parser.add_argument("--clip", default="recordings/x3pro-controlled-01-clip060-120.h264stream")
     args = parser.parse_args()
 
     phone = phone_serial()
+    if args.direction == "up":
+        run_uplink(args, phone)
+        return
     if args.network == "usb":
         adb("forward", "tcp:8081", "tcp:8081", serial=GLASSES)
         adb("forward", "tcp:8082", "tcp:8082", serial=GLASSES)
@@ -129,13 +195,16 @@ def main():
                         f"run-as {APP} sh -c 'mkdir -p shared_prefs; cat > shared_prefs/MainActivity.xml'"],
                        input=prefs, text=True, check=False)
         adb("logcat", "-c", serial=phone)
-        adb("logcat", "-c", serial=GLASSES)   # no-op when the glasses are not plugged in
+        if glasses_plugged():   # adb logcat waits forever for a device that is not there
+            adb("logcat", "-c", serial=GLASSES)
         say(f"Run {run}. Look at the board.")
         started = time.time()
         adb("shell", "am", "start", "-n", f"{APP}/.MainActivity", "--es", "assembly.circuit_id", args.circuit,
             "--es", "assembly.input_mode", "x3_pro", "--es", "assembly.condition", args.condition,
             "--es", "assembly.auto_zoom", args.zoom, "--ez", "disable_vision", str(args.cv == "off").lower(),
             *(["--es", "assembly.stream_code", os.environ["REPLAY_ACCESS_CODE"]] if args.network == "remote" else []),
+            *(["--es", "assembly.assistant_server", args.assistant,
+               "--es", "assembly.assistant_code", os.environ.get("AGENT_ACCESS_CODE", "")] if args.assistant else []),
             serial=phone)
         time.sleep(args.seconds)
         name = os.path.join(out_dir, f"run-{run:02d}")
@@ -145,7 +214,14 @@ def main():
         pid = adb("shell", "pidof", APP, serial=phone).strip()
         with open(name + ".log", "w") as f:
             f.write(adb("logcat", "-d", "-v", "epoch", *(["--pid", pid] if pid else []), serial=phone))
-        glasses_log = adb("logcat", "-d", "-v", "epoch", "-s", "StreamStats", "StreamGap", serial=GLASSES)
+        # The app's session log (AI-app KPIs, Bonus-PartC/app_kpis.py): the newest one is this run's.
+        sessions = f"/sdcard/Android/data/{APP}/files/sessions"   # readable by adb shell, not run-as
+        newest = adb("shell", f"ls -t {sessions} | head -1", serial=phone).strip()
+        if newest.endswith(".jsonl"):
+            with open(name + ".session.jsonl", "w") as f:
+                f.write(adb("exec-out", "cat", f"{sessions}/{newest}", serial=phone))
+        glasses_log = adb("logcat", "-d", "-v", "epoch", "-s", "StreamStats", "StreamGap",
+                          serial=GLASSES) if glasses_plugged() else ""
         if glasses_log.strip():   # sender timing (camera, encoder, queue, socket), live glasses only
             with open(name + ".glasses.log", "w") as f:
                 f.write(glasses_log)
@@ -153,7 +229,7 @@ def main():
                 "network": args.network, "phone_ssid": ssid(phone), "glasses_host": host or args.url,
                 "auto_zoom": args.zoom, "cv": args.cv, "circuit": args.circuit, "phone": phone,
                 "glasses_camera": fetch(f"http://{host}:8082/camera").strip() if host else "n/a (replay)",
-                "rows": max(0, csv.count("\n") - 1)}
+                "rows": max(0, csv.count("\n") - 1), "assistant": args.assistant}
         if args.ask_radio:
             say("What did the iPhone show?")
             answer = ""

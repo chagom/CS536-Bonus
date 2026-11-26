@@ -7,7 +7,7 @@
 
 Per frame: board found, grid fitted, and each part that should be on the board at that step,
 read as exact (same holes) or near (each end within one hole of the truth). Wires are matched
-by color; an end off the board is not checked. "extra" counts detected wires that match no
+by color; an end off the board is not checked, and "RA1:?" accepts any column of that rail. "extra" counts detected wires that match no
 wire on the board. Percentages are over frames where the part should be present.
 """
 import json
@@ -31,7 +31,16 @@ def place(hole):
     return ("row", ROWS.index(m[1]), int(m[2])) if m else None
 
 
+def same(t, s):
+    """Truth hole t matches seen hole s; "RA1:?" accepts any column of that rail."""
+    if t.endswith(":?"):
+        return bool(s) and s.split(":")[0] == t[:-2]
+    return t == s
+
+
 def near(a, b, slack=1):
+    if a.endswith(":?"):
+        return same(a, b)
     pa, pb = place(a), place(b)
     if not pa or not pb or pa[0] != pb[0]:
         return False
@@ -44,7 +53,7 @@ def pair_match(truth, seen, slack=1):
         return None
     for a, b in ((seen[0], seen[1]), (seen[1], seen[0])):
         ends = [(t, s) for t, s in zip(truth, (a, b)) if t != "OFF"]
-        if all(t == s for t, s in ends):
+        if all(same(t, s) for t, s in ends):
             return "exact"
         if all(near(t, s, slack) for t, s in ends):
             return "near"

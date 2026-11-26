@@ -51,14 +51,19 @@ public final class JumperWireDetector {
     }
 
     private static final int PITCH = 16;   // about the source video's own hole pitch
+    /** A wire end off the board, e.g. at the Arduino header. */
+    public static final String OFF = "OFF";
+    private static final double OFF_BOARD_PITCHES = .9;
     private static final double MARGIN_COLUMNS = 1.5, MARGIN_ROWS = 5.5;   // rails at -3.9 / 14.9
     private static final int CONFIRMATION_FRAMES = 3, VOTE_WINDOW = 6;
     private static final int MISSES_BEFORE_CLEAR = 4;
-    private static final int MAX_WIRES = 6;
+    private static final int MAX_WIRES = 10;   // the game circuit has nine
     private static final double MAX_WIRE_GAP_PITCHES = 2.5, MIN_CONTINUATION = .85;
     private static final double RESISTOR_BODY_MAX_PITCHES = 7;
     private static final double WIRE_END_HEIGHT = .8;   // pitches
     private static final double BLACK_OF_BOARD_BRIGHTNESS = .45, MIN_BLACK_WIRE_PITCHES = 3.5;
+    // Hue bands (OpenCV 0-180) for red, yellow, green, blue, purple; red wraps around 0.
+    private static final double[][] HUE_BANDS = {{0, 13, 165, 180}, {11, 36}, {33, 87}, {84, 136}, {133, 167}};
     // Rail-to-row black wires are ~3 pitches; shadows and plungers never end in a rail.
     private static final double MIN_BLACK_RAIL_WIRE_PITCHES = 2.3;
 
@@ -112,12 +117,31 @@ public final class JumperWireDetector {
         List<Jumper> seen = new ArrayList<>();
         try {
             Imgproc.cvtColor(canonical, hsv, Imgproc.COLOR_RGB2HSV);
-            // Colored insulation is saturated; the board is not.
+            // Colored insulation is saturated; the board (yellowish, hue about 20) is not. Blue
+            // and purple are far from the board's hue, so their darker, duller wires count too.
+            Mat cool = new Mat();
             Core.inRange(hsv, new Scalar(0, 110, 70), new Scalar(180, 255, 255), mask);
+            Core.inRange(hsv, new Scalar(84, 60, 40), new Scalar(167, 255, 255), cool);
+            Core.bitwise_or(mask, cool, mask);
+            cool.release();
             if (excludedFramePoints != null) maskOutBody(mask, lattice, excludedFramePoints);
             maskOutAreas(mask, excludedAreas);
             StringBuilder detail = new StringBuilder();
-            collectWires(mask, hsv, lattice, null, seen, detail);
+            // Side by side wires touch in the mask; one color at a time keeps them apart. The
+            // bands overlap a little so a wire whose hue drifts with the light stays in one piece.
+            Mat band = Mat.zeros(mask.size(), mask.type()), inBand = new Mat();
+            for (double[] hues : HUE_BANDS) {
+                band.setTo(new Scalar(0));
+                for (int i = 0; i + 1 < hues.length; i += 2) {
+                    Core.inRange(hsv, new Scalar(hues[i], 0, 0), new Scalar(hues[i + 1], 255, 255), inBand);
+                    Core.bitwise_or(band, inBand, band);
+                }
+                Core.bitwise_and(band, mask, band);
+                collectWires(band, hsv, lattice, null, seen, detail);
+            }
+            band.release();
+            inBand.release();
+            dropDuplicates(seen);
             // Black insulation: much darker than the board.
             mask.setTo(new Scalar(0));
             Scalar brightness = Core.mean(hsv);
@@ -127,6 +151,18 @@ public final class JumperWireDetector {
             if (debugDirectory != null) dumpDebugImages(canonical, mask);
             collectWires(mask, hsv, lattice, "black", seen, detail);
             mergeBrokenWires(seen, lattice);
+            // Wires to the Arduino that the color masks miss (white on the white board, dull
+            // blue next to yellow): follow each one's own color in from the desk.
+            for (Jumper traced : OffBoardWireTracer.trace(frame, lattice, excludedAreas)) {
+                boolean known = false;
+                for (Jumper j : seen) {
+                    known |= (j.holeA.equals(OFF) || j.holeB.equals(OFF))
+                            && (nearHole(j.holeA, traced.holeA) || nearHole(j.holeB, traced.holeA));
+                }
+                if (known || seen.size() >= MAX_WIRES) continue;
+                seen.add(traced);
+                detail.append("traced ").append(traced.color).append(' ').append(traced.key()).append("; ");
+            }
             lastDetail = detail.length() == 0 ? "no jumper" : detail.toString().trim();
         } finally {
             canonical.release();
@@ -141,6 +177,12 @@ public final class JumperWireDetector {
      */
     private static void collectWires(Mat mask, Mat hsv, BreadboardLattice lattice, String fixedColor,
                                      List<Jumper> seen, StringBuilder detail) {
+        boolean black = "black".equals(fixedColor);
+        // A thin, arched black wire reads as a dotted line: join the dots before opening.
+        if (black) {
+            Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_CLOSE,
+                    Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE, new Size(3, 3)));
+        }
         // Opening removes printed stripes and lettering.
         Imgproc.morphologyEx(mask, mask, Imgproc.MORPH_OPEN,
                 Imgproc.getStructuringElement(Imgproc.MORPH_ELLIPSE,
@@ -154,20 +196,29 @@ public final class JumperWireDetector {
             if (area < PITCH * PITCH * .5 || Math.max(width, height) < PITCH * 1.8) continue;
             Jumper jumper = ends(labels, label, hsv, lattice);
             if (jumper == null) continue;
-            if (fixedColor != null) {
+            if (black) {
                 // Short dark blobs are plungers and shadows.
                 float[] ends = jumper.framePoints;
                 boolean toRail = jumper.holeA.startsWith("R") || jumper.holeB.startsWith("R");
                 if (lattice.pitchDistance(new float[]{ends[0], ends[1]}, new float[]{ends[2], ends[3]})
                         < (toRail ? MIN_BLACK_RAIL_WIRE_PITCHES : MIN_BLACK_WIRE_PITCHES)) continue;
-                jumper = jumper.withColor(fixedColor);
             }
+            if (fixedColor != null) jumper = jumper.withColor(fixedColor);
             seen.add(jumper);
             detail.append(jumper.color).append(' ').append(jumper.key()).append("; ");
         }
         labels.release();
         stats.release();
         centroids.release();
+    }
+
+    /** A wire whose hue sits where two bands overlap is found twice: keep one. */
+    private static void dropDuplicates(List<Jumper> wires) {
+        for (int i = 0; i < wires.size(); i++) {
+            for (int j = wires.size() - 1; j > i; j--) {
+                if (sameWire(wires.get(i), wires.get(j))) wires.remove(j);
+            }
+        }
     }
 
     /**
@@ -253,13 +304,25 @@ public final class JumperWireDetector {
         if (Math.hypot(a[0] - b[0], a[1] - b[1]) < PITCH * 1.8) return null;
         double length = Math.hypot(a[0] - b[0], a[1] - b[1]);   // thin: little area per length
         if (pixels.size() / length > PITCH * 1.2) return null;
-        String holeA = nearestHole(lattice, a, b), holeB = nearestHole(lattice, b, a);
+        // A wire to the Arduino leaves the board past the outer rail: that end is OFF. Only a
+        // wire into a row counts; leads into a rail are the power lead detector's.
+        boolean offA = offBoard(a), offB = offBoard(b);
+        if (offA && offB) return null;
+        String holeA = offA ? OFF : nearestHole(lattice, a, b), holeB = offB ? OFF : nearestHole(lattice, b, a);
         if (holeA == null || holeB == null || holeA.equals(holeB)) return null;
+        if ((offA || offB) && !(offA ? holeB : holeA).matches("[A-J]\\d+")) return null;
         String color = dominantColor(pixels, hsv);
         // A short blue blob is the resistor body.
         if (color.equals("blue") && length < PITCH * RESISTOR_BODY_MAX_PITCHES) return null;
         float[] fa = framePoint(lattice, a), fb = framePoint(lattice, b);
         return new Jumper(holeA, holeB, new float[]{fa[0], fa[1], fb[0], fb[1]}, color);
+    }
+
+    /** Beyond the outer rail by more than about a hole (wires leave across the rails). */
+    private static boolean offBoard(int[] pixel) {
+        double rowPosition = latticeOf(pixel)[1];
+        return rowPosition < BreadboardLattice.railPosition("RA2") - OFF_BOARD_PITCHES
+                || rowPosition > BreadboardLattice.railPosition("RJ2") + OFF_BOARD_PITCHES;
     }
 
     private static int[] farthest(List<int[]> pixels, double x, double y) {
@@ -399,6 +462,7 @@ public final class JumperWireDetector {
 
     /** "RJ1:12" and "RJ2:13" are near (one rail side, one column); so are "E14" and "D15". */
     static boolean nearHole(String a, String b) {
+        if (a.equals(OFF) || b.equals(OFF)) return a.equals(b);
         boolean railA = a.startsWith("R"), railB = b.startsWith("R");
         if (railA != railB) return false;
         int columnA = Integer.parseInt(a.substring(railA ? a.indexOf(':') + 1 : 1));

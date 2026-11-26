@@ -33,4 +33,12 @@ public class JumperWireDetectorTest {
         assertEquals("yellow", JumperWireDetector.colorName(22));
         assertEquals("green", JumperWireDetector.colorName(60));
     }
+
+    @Test
+    public void offBoardEndsCompareOnlyWithEachOther() {
+        assertTrue(JumperWireDetector.nearHole(JumperWireDetector.OFF, JumperWireDetector.OFF));
+        assertFalse(JumperWireDetector.nearHole(JumperWireDetector.OFF, "A14"));
+        assertFalse(JumperWireDetector.nearHole("RA1:3", JumperWireDetector.OFF));
+        assertTrue(JumperWireDetector.nearHole("A14", "B15"));
+    }
 }

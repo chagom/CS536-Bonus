@@ -99,7 +99,7 @@ def main():
         if not os.path.exists(path):
             continue
         rows = [json.loads(line) for line in open(path)]
-        truth = RECORDINGS[name]
+        truth = RECORDINGS[name.split("@")[0]]
         totals, per_step = {}, {}
         board = grid = extra = 0
         for row in rows:

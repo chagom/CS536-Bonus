@@ -47,6 +47,36 @@ import java.util.Set;
 @RunWith(AndroidJUnit4.class)
 public class RecognitionBenchmark {
     private static final int BOARD_COLUMNS = 30;
+    private static final int TILE_W = 1280, TILE_H = 960;
+
+    /** The tile where a fresh tracker finds the board most surely (a fitted grid first), or null. */
+    private static int[] lastTile;
+
+    private static Bitmap bestTile(Bitmap still) {
+        Bitmap best = null;
+        lastTile = null;
+        float bestScore = 0;
+        for (int y = 0; y + TILE_H <= still.getHeight(); y += TILE_H / 2) {
+            for (int x = 0; x + TILE_W <= still.getWidth(); x += TILE_W / 2) {
+                Bitmap tile = Bitmap.createBitmap(still, x, y, TILE_W, TILE_H);
+                BoardTrackingResult r = new PlanarBreadboardTracker(new BoardRegion(.18f, .24f, .58f, .58f)).analyze(tile);
+                // Keyboards and screens look like boards too; only a tile whose holes fit the
+                // breadboard's rows and columns counts as the board.
+                boolean grid = r.hasReliablePose() && r.holeCenters != null && BreadboardLattice.fit(
+                        r.holeCenters, r.boardCorners, BOARD_COLUMNS, 90, false) != null;
+                float score = r.hasReliablePose() ? r.confidence + (grid ? 10 : 0) : 0;
+                if (score > bestScore) {
+                    if (best != null) best.recycle();
+                    best = tile;
+                    bestScore = score;
+                    lastTile = new int[]{x, y};
+                } else {
+                    tile.recycle();
+                }
+            }
+        }
+        return best;
+    }
 
     @Test
     public void run() throws Exception {
@@ -54,6 +84,9 @@ public class RecognitionBenchmark {
         Bundle args = InstrumentationRegistry.getArguments();
         String name = args.getString("recording");
         boolean turned = "true".equals(args.getString("turned"));
+        // Stills: look for the board in native-resolution 1280 x 960 tiles (the tracker shrinks
+        // anything wider to 1280 px), then analyze the best tile.
+        boolean tiles = "true".equals(args.getString("tiles"));
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         File dir = new File(context.getFilesDir(), "bench/" + name);
 
@@ -81,12 +114,27 @@ public class RecognitionBenchmark {
                 Bitmap frame = BitmapFactory.decodeFile(new File(dir, row.getString("frame")).getPath());
                 if (frame == null) continue;
                 long started = System.nanoTime();
+                if (tiles && frame.getWidth() > TILE_W) {
+                    Bitmap best = bestTile(frame);
+                    frame.recycle();
+                    if (best == null) {
+                        writer.write(new JSONObject().put("frame", row.getString("frame")).put("step", row.getInt("step"))
+                                .put("state", "LOST").put("confidence", 0).put("grid", false)
+                                .put("ms", (System.nanoTime() - started) / 1_000_000).toString() + "\n");
+                        continue;
+                    }
+                    frame = best;
+                    tracker = new PlanarBreadboardTracker(new BoardRegion(.18f, .24f, .58f, .58f));
+                    previous = null;
+                }
                 BoardTrackingResult result = tracker.analyze(frame);
                 JSONObject o = new JSONObject();
                 o.put("frame", row.getString("frame"));
                 o.put("step", row.getInt("step"));
                 o.put("state", result.state.name());
+                if (tiles && lastTile != null) o.put("tile", new JSONArray().put(lastTile[0]).put(lastTile[1]));
                 o.put("confidence", result.confidence);
+                if (!result.hasReliablePose()) o.put("trackerDetail", result.detail);
                 BreadboardLattice lattice = result.hasReliablePose() && result.holeCenters != null
                         ? BreadboardLattice.fit(result.holeCenters, result.boardCorners, BOARD_COLUMNS,
                         row.getInt("rotation"), turned, previous) : null;

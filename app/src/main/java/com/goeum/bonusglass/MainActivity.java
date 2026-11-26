@@ -54,7 +54,6 @@ import com.goeum.bonusglass.partb.circuit.ComponentDefinition;
 import com.goeum.bonusglass.partb.circuit.CircuitDefinition.ReferenceNet;
 import com.goeum.bonusglass.partb.circuit.ComponentDefinition.TerminalDefinition;
 import com.goeum.bonusglass.partb.circuit.TerminalRef;
-import com.goeum.bonusglass.partb.model.BoardTrackingResult.BoardRegion;
 import com.goeum.bonusglass.partb.model.BoardTrackingResult;
 import com.goeum.bonusglass.partb.model.ResistorDetectionResult;
 import com.goeum.bonusglass.partb.session.AssemblySessionConfig;
@@ -133,19 +132,21 @@ public class MainActivity extends AppCompatActivity {
         }
     }
     private volatile BoardTrackingOverlayView.RailGuides latestRailGuides;
-    private final ResistorLeadDetector resistorDetector = new ResistorLeadDetector();
+    // The per-frame recognition chain, shared with the recognition benchmark.
+    private final com.goeum.bonusglass.partb.vision.FrameAnalyzer analyzer =
+            new com.goeum.bonusglass.partb.vision.FrameAnalyzer(FORGET_AFTER_UNSEEN_FRAMES);
+    private final ResistorLeadDetector resistorDetector = analyzer.resistor;
     // Hole names (A-J, 1..30) follow the wearer's view; the board may lie either way round.
-    private static final int BOARD_COLUMNS = 30;
+    private static final int BOARD_COLUMNS = com.goeum.bonusglass.partb.vision.FrameAnalyzer.BOARD_COLUMNS;
     private static final String BOARD_PREFS = "board_layout";
     private static final String[] LANDMARK_HOLES = {"A1", "A30", "J1", "J30"};
     private volatile int videoRotation;
     private volatile boolean boardTurnedAround;
     private volatile BreadboardLattice latestLattice;
-    private final PowerLeadDetector powerDetector = new PowerLeadDetector();
-    private final JumperWireDetector jumperDetector = new JumperWireDetector();
-    private final PartBodyDetector partDetector = new PartBodyDetector();
-    private final com.goeum.bonusglass.partb.vision.OledScreenDetector oledDetector =
-            new com.goeum.bonusglass.partb.vision.OledScreenDetector();
+    private final PowerLeadDetector powerDetector = analyzer.power;
+    private final JumperWireDetector jumperDetector = analyzer.jumpers;
+    private final PartBodyDetector partDetector = analyzer.parts;
+    private final com.goeum.bonusglass.partb.vision.OledScreenDetector oledDetector = analyzer.oled;
     private volatile boolean circuitHasOled;
     private volatile double[] latestOledBox;
     // Adaptive scaffolding: the help level for the current problem and where to look.
@@ -250,9 +251,7 @@ public class MainActivity extends AppCompatActivity {
     private final SightingMemory<FootprintSelector.Led> ledMemory =
             new SightingMemory<FootprintSelector.Led>(FORGET_AFTER_UNSEEN_FRAMES)
                     .byMostCommon(l -> l.holeA + "-" + l.holeB);
-    private final SightingMemory<FootprintSelector.Button> buttonMemory =
-            new SightingMemory<>(FORGET_AFTER_UNSEEN_FRAMES, MainActivity::sameButton)
-                    .byMostCommon(b -> b.sideA[0] + "-" + b.sideB[0]);
+    private final SightingMemory<FootprintSelector.Button> buttonMemory = analyzer.buttonMemory;
     private final SightingMemory<PowerLeadDetector.Lead> positiveMemory =
             new SightingMemory<PowerLeadDetector.Lead>(FORGET_AFTER_UNSEEN_FRAMES).byMostCommon(l -> l.railHole);
     private final SightingMemory<PowerLeadDetector.Lead> groundMemory =
@@ -270,8 +269,7 @@ public class MainActivity extends AppCompatActivity {
     private volatile H264Decoder h264Decoder;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean trackingFramePending = new AtomicBoolean();
-    private final PlanarBreadboardTracker boardTracker = new PlanarBreadboardTracker(
-            new BoardRegion(.18f, .24f, .58f, .58f));
+    private final PlanarBreadboardTracker boardTracker = analyzer.tracker;
     private volatile HandlerThread trackingThread;
     private volatile Handler trackingHandler;
     private volatile int trackingGeneration;
@@ -449,6 +447,7 @@ public class MainActivity extends AppCompatActivity {
             latestJumpers = new ArrayList<>();
             partDetector.reset();
             latestParts = null;
+            analyzer.forgetLastParts();
             forgetSightings();
         });
         findViewById(R.id.calibrationOkButton).setOnClickListener(view -> {
@@ -998,9 +997,8 @@ public class MainActivity extends AppCompatActivity {
                         ResistorDetectionResult resistorResult = null;
                         long stageStart = SystemClock.elapsedRealtime();
                         long[] stages = new long[6];
-                        BreadboardLattice lattice = result.hasReliablePose() && result.holeCenters != null
-                                ? BreadboardLattice.fit(result.holeCenters, result.boardCorners,
-                                BOARD_COLUMNS, videoRotation, boardTurnedAround, latestLattice) : null;
+                        BreadboardLattice lattice = analyzer.fitGrid(result, videoRotation,
+                                boardTurnedAround, latestLattice);
                         if (lattice == null && result.hasReliablePose()) {
                             Log.i("BoardLattice", "fit failed: " + BreadboardLattice.lastFailure);
                         }
@@ -1040,49 +1038,28 @@ public class MainActivity extends AppCompatActivity {
                             });
                         }
                         if (result.hasReliablePose()) {
-                            java.util.Set<String> jumperEnds = new java.util.HashSet<>();
-                            for (JumperWireDetector.Jumper j : latestJumpers) {
-                                jumperEnds.add(j.holeA);
-                                jumperEnds.add(j.holeB);
-                            }
-                            resistorResult = circuitHasResistor
-                                    ? resistorDetector.detect(sample, lattice, jumperEnds)
-                                    : ResistorDetectionResult.none("circuit has no resistor");
-                            stages[1] = SystemClock.elapsedRealtime();
+                            com.goeum.bonusglass.partb.vision.FrameAnalyzer.Reading reading = analyzer.read(
+                                    sample, lattice, latestJumpers, circuitHasResistor, circuitHasOled);
+                            resistorResult = reading.resistor;
                             Log.i("ResistorDetector", resistorResult.detected
                                     ? resistorResult.terminalA + "-" + resistorResult.terminalB
                                     + " " + resistorResult.detail : resistorResult.detail);
-                            PowerLeadDetector.Result power = powerDetector.detect(sample, lattice);
-                            stages[2] = SystemClock.elapsedRealtime();
+                            PowerLeadDetector.Result power = reading.power;
                             latestPower = power;
                             latestRailGuides = railGuides(lattice, power.stripes);
                             Log.i("PowerDetector", power.summary() + " | " + power.detail);
-                            ResistorDetectionResult knownResistor = resistorResult.detected
-                                    ? resistorResult : null;
-                            jumperDetector.setExcludedAreas(partAreas(lattice));
-                            List<JumperWireDetector.Jumper> jumpers = jumperDetector.detect(sample,
-                                    lattice, knownResistor == null ? null : knownResistor.imageEndpoints);
+                            List<JumperWireDetector.Jumper> jumpers = reading.jumpers;
                             latestJumpers = jumpers;
-                            stages[3] = SystemClock.elapsedRealtime();
                             StringBuilder confirmedText = new StringBuilder();
                             for (JumperWireDetector.Jumper j : jumpers) {
                                 confirmedText.append(j.color).append(' ').append(j.key()).append(", ");
                             }
                             Log.i("JumperDetector", jumpers.size() + " confirmed: " + confirmedText
                                     + "| " + jumperDetector.lastDetail());
-                            // LED and button legs hide under their bodies; holes already used by
-                            // the resistor or a wire cannot be theirs.
-                            java.util.Set<String> taken = new java.util.HashSet<>(jumperEnds);
-                            for (JumperWireDetector.Jumper j : jumpers) { taken.add(j.holeA); taken.add(j.holeB); }
-                            if (knownResistor != null) {
-                                taken.add(knownResistor.terminalA);
-                                taken.add(knownResistor.terminalB);
-                            }
-                            PartBodyDetector.Result parts = partDetector.detect(sample, lattice, taken);
+                            PartBodyDetector.Result parts = reading.parts;
                             latestParts = parts;
-                            if (circuitHasOled) {
-                                com.goeum.bonusglass.partb.vision.OledScreenDetector.Result oled =
-                                        oledDetector.detect(sample, lattice);
+                            if (reading.oled != null) {
+                                com.goeum.bonusglass.partb.vision.OledScreenDetector.Result oled = reading.oled;
                                 latestOled = oled.state;
                                 if (oled.glassBox != null) latestOledBox = oled.glassBox;
                                 Log.i("OledScreen", oled.state + " | " + oled.detail);
@@ -1092,11 +1069,10 @@ public class MainActivity extends AppCompatActivity {
                                     && SystemClock.elapsedRealtime() - lastHandsActiveMs < HANDS_RECENT_MS;
                             if (!handsOn) rememberSightings(lattice != null, resistorResult, power, jumpers, parts);
                             updateHint(lattice, SystemClock.elapsedRealtime());
-                            stages[4] = SystemClock.elapsedRealtime();
                             Log.i("FrameTiming", String.format(Locale.US,
                                     "tracker=%d grid=%d resistor=%d power=%d jumper=%d parts=%d ms",
-                                    result.processingTimeMs, stages[0] - stageStart, stages[1] - stages[0],
-                                    stages[2] - stages[1], stages[3] - stages[2], stages[4] - stages[3]));
+                                    result.processingTimeMs, stages[0] - stageStart, reading.resistorMs,
+                                    reading.powerMs, reading.jumperMs, reading.partsMs));
                             Log.i("PartDetector", "LED " + (parts.led == null ? "-" : parts.led.holeA + "-"
                                     + parts.led.holeB) + ", button " + describeButtons(parts.buttons) + " | " + parts.detail);
                         }
@@ -1209,7 +1185,11 @@ public class MainActivity extends AppCompatActivity {
         if (positive != null) seen.positiveRailHole = positive.railHole;
         if (ground != null) seen.groundRailHole = ground.railHole;
         List<JumperWireDetector.Jumper> jumpers = jumperMemory.all();
-        for (JumperWireDetector.Jumper j : jumpers) seen.jumpers.add(new String[]{j.holeA, j.holeB});
+        for (JumperWireDetector.Jumper j : jumpers) {
+            // A wire leaving the board (to the Arduino) has no hole to join at its far end.
+            if (j.holeA.equals(JumperWireDetector.OFF) || j.holeB.equals(JumperWireDetector.OFF)) continue;
+            seen.jumpers.add(new String[]{j.holeA, j.holeB});
+        }
         // LED and button legs hide under their bodies, so their holes are only guesses. They stay
         // out of the circuit check: their connections read UNKNOWN, never falsely done or wrong.
         FootprintSelector.Led led = ledMemory.current();
@@ -1249,8 +1229,7 @@ public class MainActivity extends AppCompatActivity {
             appendSupplyLines(text, seen);
             if (jumpers.isEmpty()) text.append(check(false)).append("Jumper wires\n");
             for (JumperWireDetector.Jumper j : jumpers) {
-                text.append(check(true)).append(capitalize(j.color)).append(" wire · ").append(j.holeA)
-                        .append("–").append(j.holeB).append('\n');
+                text.append(check(true)).append(capitalize(j.color)).append(" wire · ").append(wireEnds(j)).append('\n');
             }
         } else if ("arduino-dino-game".equals(activeCircuit.id)) {
             // Buttons, supply wires and board jumpers are recognized; the OLED and the wires that
@@ -1272,8 +1251,7 @@ public class MainActivity extends AppCompatActivity {
                     .append('\n');
             appendSupplyLines(text, seen);
             for (JumperWireDetector.Jumper j : jumpers) {
-                text.append(check(true)).append(capitalize(j.color)).append(" wire · ").append(j.holeA)
-                        .append("–").append(j.holeB).append('\n');
+                text.append(check(true)).append(capitalize(j.color)).append(" wire · ").append(wireEnds(j)).append('\n');
             }
         } else {
             for (ComponentDefinition component : activeCircuit.components) {
@@ -1464,42 +1442,6 @@ public class MainActivity extends AppCompatActivity {
      * Lattice polygons of part bodies seen in the last frame, which the wire detector must not
      * read as wires: a large button's black base and a display module.
      */
-    private List<double[]> partAreas(BreadboardLattice lattice) {
-        List<double[]> areas = new ArrayList<>();
-        if (lattice == null) return areas;   // the wire detector skips frames without a grid
-        // Remembered buttons, not just this frame's: a button missed for a frame still has a body.
-        {
-            List<FootprintSelector.Button> buttons = new ArrayList<>(buttonMemory.all());
-            PartBodyDetector.Result lastParts = latestParts;   // not yet remembered, already a body
-            if (lastParts != null) buttons.addAll(lastParts.buttons);
-            for (FootprintSelector.Button b : buttons) {
-                double minC = 1e9, maxC = -1e9, minR = 1e9, maxR = -1e9;
-                for (String[] side : new String[][]{b.sideA, b.sideB}) {
-                    for (String hole : side) {
-                        float[] f = lattice.framePoint(hole);
-                        double[] p = lattice.latticePoint(f[0], f[1]);
-                        minC = Math.min(minC, p[0]); maxC = Math.max(maxC, p[0]);
-                        minR = Math.min(minR, p[1]); maxR = Math.max(maxR, p[1]);
-                    }
-                }
-                // A large (12 mm) button's tall cap leans out in the view: its red cap read as a
-                // wire up to 4 pitches from the center on x3pro-runner-05. A small one is 2.5 wide.
-                double half = maxR - minR >= 4.5 ? 4.0 : 1.4;
-                double c = (minC + maxC) / 2, r = (minR + maxR) / 2;
-                double hc = Math.max(half, (maxC - minC) / 2 + .3), hr = Math.max(half, (maxR - minR) / 2 + .3);
-                areas.add(new double[]{c - hc, r - hr, c + hc, r - hr, c + hc, r + hr, c - hc, r + hr});
-            }
-        }
-        double[] glass = latestOledBox;
-        if (circuitHasOled && glass != null) {
-            // The module's blue board and pin header reach past the glass.
-            double m = 1.5;
-            areas.add(new double[]{glass[0] - m, glass[1] - m, glass[2] + m, glass[1] - m,
-                    glass[2] + m, glass[3] + m, glass[0] - m, glass[3] + m});
-        }
-        return areas;
-    }
-
     /**
      * The parts a problem concerns, for the help ladder: the supply and the Arduino are left
      * out, as nearly every connection touches them.
@@ -1730,11 +1672,6 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** The same button can read one column or row off from frame to frame. */
-    private static boolean sameButton(FootprintSelector.Button a, FootprintSelector.Button b) {
-        return SightingMemory.holesAdjacent(a.sideA[0], b.sideA[0])
-                || SightingMemory.holesAdjacent(a.sideA[0], b.sideB[0]);
-    }
-
     private void forgetSightings() {
         resistorMemory.reset();
         positiveMemory.reset();
@@ -1777,6 +1714,12 @@ public class MainActivity extends AppCompatActivity {
     /** The same wire can read one hole off from frame to frame. */
     private static String columnOf(String hole) {
         return hole.replaceAll("[^0-9]", "");
+    }
+
+    private static String wireEnds(JumperWireDetector.Jumper j) {
+        if (j.holeB.equals(JumperWireDetector.OFF)) return j.holeA + " → off the board";
+        if (j.holeA.equals(JumperWireDetector.OFF)) return j.holeB + " → off the board";
+        return j.holeA + "–" + j.holeB;
     }
 
     private static String check(boolean done) {

@@ -12,13 +12,10 @@ import com.goeum.bonusglass.partb.board.BreadboardLattice;
 import com.goeum.bonusglass.partb.board.FootprintSelector;
 import com.goeum.bonusglass.partb.model.BoardTrackingResult;
 import com.goeum.bonusglass.partb.model.BoardTrackingResult.BoardRegion;
-import com.goeum.bonusglass.partb.model.ResistorDetectionResult;
+import com.goeum.bonusglass.partb.vision.FrameAnalyzer;
 import com.goeum.bonusglass.partb.vision.JumperWireDetector;
-import com.goeum.bonusglass.partb.vision.OledScreenDetector;
 import com.goeum.bonusglass.partb.vision.PartBodyDetector;
 import com.goeum.bonusglass.partb.vision.PlanarBreadboardTracker;
-import com.goeum.bonusglass.partb.vision.PowerLeadDetector;
-import com.goeum.bonusglass.partb.vision.ResistorLeadDetector;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -29,15 +26,13 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /**
- * Runs the app's per-frame recognition chain (tracker, grid, resistor, power leads, wires, parts,
- * OLED) on frames pulled from recordings by tools/benchmark/make_frames.py, without the live
- * stream, and writes one JSON line per frame. Same order and inputs as MainActivity's analysis,
- * minus the sighting memories and the wire mask around remembered parts.
+ * Runs the app's per-frame recognition chain ({@link FrameAnalyzer}, the same class MainActivity
+ * uses) on frames pulled from recordings by tools/benchmark/make_frames.py, without the live
+ * stream, and writes one JSON line per frame. The button memory behind the wire mask is fed on
+ * every frame (the windows are hands-away holds); the other sighting memories live in MainActivity.
  *
  *   tools/benchmark/run.sh copies the frames into the app's files/bench/<name> (run-as), then runs:
  *   adb shell am instrument -w -e class com.goeum.bonusglass.RecognitionBenchmark
@@ -46,7 +41,7 @@ import java.util.Set;
  */
 @RunWith(AndroidJUnit4.class)
 public class RecognitionBenchmark {
-    private static final int BOARD_COLUMNS = 30;
+    private static final int BOARD_COLUMNS = FrameAnalyzer.BOARD_COLUMNS;
     private static final int TILE_W = 1280, TILE_H = 960;
 
     /** The tile where a fresh tracker finds the board most surely (a fitted grid first), or null. */
@@ -90,12 +85,7 @@ public class RecognitionBenchmark {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         File dir = new File(context.getFilesDir(), "bench/" + name);
 
-        PlanarBreadboardTracker tracker = new PlanarBreadboardTracker(new BoardRegion(.18f, .24f, .58f, .58f));
-        ResistorLeadDetector resistorDetector = new ResistorLeadDetector();
-        PowerLeadDetector powerDetector = new PowerLeadDetector();
-        JumperWireDetector jumperDetector = new JumperWireDetector();
-        PartBodyDetector partDetector = new PartBodyDetector();
-        OledScreenDetector oledDetector = new OledScreenDetector();
+        FrameAnalyzer analyzer = new FrameAnalyzer(30);
         BreadboardLattice previous = null;
         List<JumperWireDetector.Jumper> lastJumpers = new java.util.ArrayList<>();
         String lastRecording = null;
@@ -108,7 +98,7 @@ public class RecognitionBenchmark {
                 JSONObject row = new JSONObject(line);
                 boolean led = "led".equals(row.getString("circuit"));
                 if (!row.getString("recording").equals(lastRecording)) {
-                    partDetector.setLedExpected(led);
+                    analyzer.parts.setLedExpected(led);
                     lastRecording = row.getString("recording");
                 }
                 Bitmap frame = BitmapFactory.decodeFile(new File(dir, row.getString("frame")).getPath());
@@ -124,10 +114,11 @@ public class RecognitionBenchmark {
                         continue;
                     }
                     frame = best;
-                    tracker = new PlanarBreadboardTracker(new BoardRegion(.18f, .24f, .58f, .58f));
+                    analyzer = new FrameAnalyzer(30);   // stills are unrelated frames
+                    analyzer.parts.setLedExpected(led);
                     previous = null;
                 }
-                BoardTrackingResult result = tracker.analyze(frame);
+                BoardTrackingResult result = analyzer.tracker.analyze(frame);
                 JSONObject o = new JSONObject();
                 o.put("frame", row.getString("frame"));
                 o.put("step", row.getInt("step"));
@@ -135,42 +126,41 @@ public class RecognitionBenchmark {
                 if (tiles && lastTile != null) o.put("tile", new JSONArray().put(lastTile[0]).put(lastTile[1]));
                 o.put("confidence", result.confidence);
                 if (!result.hasReliablePose()) o.put("trackerDetail", result.detail);
-                BreadboardLattice lattice = result.hasReliablePose() && result.holeCenters != null
-                        ? BreadboardLattice.fit(result.holeCenters, result.boardCorners, BOARD_COLUMNS,
-                        row.getInt("rotation"), turned, previous) : null;
+                BreadboardLattice lattice = analyzer.fitGrid(result, row.getInt("rotation"), turned, previous);
                 o.put("grid", lattice != null);
                 if (lattice != null) o.put("fit", BreadboardLattice.lastFitDetail);
                 if (lattice == null && result.hasReliablePose()) o.put("gridFailure", BreadboardLattice.lastFailure);
                 previous = lattice;
                 if (result.hasReliablePose()) {
-                    Set<String> jumperEnds = new HashSet<>();
-                    for (JumperWireDetector.Jumper j : lastJumpers) { jumperEnds.add(j.holeA); jumperEnds.add(j.holeB); }
-                    ResistorDetectionResult resistor = led ? resistorDetector.detect(frame, lattice, jumperEnds)
-                            : ResistorDetectionResult.none("no resistor");
-                    if (resistor.detected) o.put("resistor", new JSONArray().put(resistor.terminalA).put(resistor.terminalB));
-                    PowerLeadDetector.Result power = powerDetector.detect(frame, lattice);
-                    if (power.positive != null) o.put("redLead", power.positive.railHole);
-                    if (power.ground != null) o.put("blackLead", power.ground.railHole);
-                    List<JumperWireDetector.Jumper> jumpers = jumperDetector.detect(frame, lattice,
-                            resistor.detected ? resistor.imageEndpoints : null);
-                    lastJumpers = jumpers;
-                    JSONArray wires = new JSONArray();
-                    Set<String> taken = new HashSet<>(jumperEnds);
-                    for (JumperWireDetector.Jumper j : jumpers) {
-                        wires.put(new JSONArray().put(j.color).put(j.holeA).put(j.holeB));
-                        taken.add(j.holeA);
-                        taken.add(j.holeB);
+                    // -e dump <frame>: the wire detector's canonical view and black mask for that frame.
+                    if (row.getString("frame").equals(args.getString("dump"))) analyzer.jumpers.dumpNextDetection(dir);
+                    FrameAnalyzer.Reading reading = analyzer.read(frame, lattice, lastJumpers, led, !led);
+                    lastJumpers = reading.jumpers;
+                    // The windows are hands-away holds, where the app remembers what it sees.
+                    analyzer.buttonMemory.update(reading.parts.buttons, lattice != null);
+                    if (reading.resistor.detected) {
+                        o.put("resistor", new JSONArray().put(reading.resistor.terminalA).put(reading.resistor.terminalB));
                     }
+                    if (reading.power.positive != null) o.put("redLead", reading.power.positive.railHole);
+                    if (reading.power.ground != null) o.put("blackLead", reading.power.ground.railHole);
+                    JSONArray wires = new JSONArray();
+                    for (JumperWireDetector.Jumper j : reading.jumpers) wires.put(new JSONArray().put(j.color).put(j.holeA).put(j.holeB));
                     o.put("wires", wires);
-                    if (resistor.detected) { taken.add(resistor.terminalA); taken.add(resistor.terminalB); }
-                    PartBodyDetector.Result parts = partDetector.detect(frame, lattice, taken);
+                    o.put("wireDetail", analyzer.jumpers.lastDetail());
+                    JSONArray mask = new JSONArray();
+                    for (double[] m : analyzer.lastMask()) {
+                        mask.put(new JSONArray().put(Math.round(m[0] * 10) / 10.0).put(Math.round(m[1] * 10) / 10.0)
+                                .put(Math.round(m[4] * 10) / 10.0).put(Math.round(m[5] * 10) / 10.0));
+                    }
+                    o.put("mask", mask);
+                    PartBodyDetector.Result parts = reading.parts;
                     if (parts.led != null) o.put("led", new JSONArray().put(parts.led.holeA).put(parts.led.holeB));
                     JSONArray buttons = new JSONArray();
                     for (FootprintSelector.Button b : parts.buttons) {
                         buttons.put(new JSONArray().put(new JSONArray(b.sideA)).put(new JSONArray(b.sideB)));
                     }
                     o.put("buttons", buttons);
-                    if (!led) o.put("oled", oledDetector.detect(frame, lattice).state.name());
+                    if (reading.oled != null) o.put("oled", reading.oled.state.name());
                 }
                 o.put("ms", (System.nanoTime() - started) / 1_000_000);
                 writer.write(o.toString());

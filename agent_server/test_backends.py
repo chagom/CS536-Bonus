@@ -119,6 +119,11 @@ class AccessCodeTest(unittest.TestCase):
     def test_this_laptop_needs_no_code(self):
         self.assertTrue(server.access_allowed("127.0.0.1", None, "abc"))
 
+    def test_behind_a_tunnel_localhost_needs_the_code(self):
+        self.assertFalse(server.access_allowed("127.0.0.1", None, "abc", everyone=True))
+        self.assertFalse(server.access_allowed("127.0.0.1", "abd", "abc", everyone=True))
+        self.assertTrue(server.access_allowed("127.0.0.1", "abc", "abc", everyone=True))
+
     def test_network_needs_the_right_code(self):
         self.assertTrue(server.access_allowed("192.168.4.9", "abc", "abc"))
         self.assertFalse(server.access_allowed("192.168.4.9", "abd", "abc"))

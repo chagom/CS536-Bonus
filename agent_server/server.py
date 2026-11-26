@@ -44,6 +44,8 @@ from speech import Speech
 
 PORT = int(os.environ.get("AGENT_SERVER_PORT", "8095"))
 ACCESS_CODE = os.environ.get("AGENT_ACCESS_CODE", "")
+# Behind a tunnel every request arrives from localhost, so the code must be asked of everyone.
+REQUIRE_CODE = os.environ.get("AGENT_REQUIRE_CODE") == "1"
 MAX_BODY_BYTES = 8 * 1024 * 1024
 MAX_AUDIO_BYTES = 1024 * 1024   # about 30 s of 16 kHz mono; answers are a few seconds
 # Paid model calls allowed per server start, so a stuck loop or a long rehearsal cannot run up
@@ -185,9 +187,10 @@ def is_loopback(address):
     return address.startswith("127.") or address == "::1"
 
 
-def access_allowed(client_address, supplied_code, required_code):
-    """This laptop (and a phone on adb reverse) needs no code; anything arriving over the network does."""
-    if is_loopback(client_address):
+def access_allowed(client_address, supplied_code, required_code, everyone=False):
+    """This laptop (and a phone on adb reverse) needs no code; anything arriving over the network does.
+    With everyone=True (AGENT_REQUIRE_CODE=1, behind a tunnel) localhost needs it too."""
+    if is_loopback(client_address) and not everyone:
         return True
     return bool(required_code) and hmac.compare_digest(
         (supplied_code or "").encode("utf-8"), required_code.encode("utf-8"))
@@ -198,7 +201,7 @@ speech = Speech()
 
 class Handler(BaseHTTPRequestHandler):
     def refused(self):
-        if access_allowed(self.client_address[0], self.headers.get("X-Access-Code"), ACCESS_CODE):
+        if access_allowed(self.client_address[0], self.headers.get("X-Access-Code"), ACCESS_CODE, REQUIRE_CODE):
             return False
         log.warning("refused a request from %s: wrong access code", self.client_address[0])
         self.send_json(401, {"error": "wrong access code"})
@@ -329,7 +332,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     # Localhost unless asked otherwise; on the network every request must carry the access code.
     host = os.environ.get("AGENT_SERVER_HOST", "127.0.0.1")
-    if not is_loopback(host) and not ACCESS_CODE:
+    if (REQUIRE_CODE or not is_loopback(host)) and not ACCESS_CODE:
         raise SystemExit("AGENT_ACCESS_CODE is required when the server is on the network")
     server = ThreadingHTTPServer((host, PORT), Handler)
     log.info("agent server on http://%s:%d using backend '%s'", host, PORT, backend.name)

@@ -55,6 +55,12 @@ public final class OledScreenDetector {
     // Bright pixels inside the glass: lit ~1 square pitch, dark ~.2 (noise).
     private static final double LIT_MIN_SQUARE_PITCHES = .5;
 
+    // Lit screen pixels are brighter and greener than the blue button cap.
+    private static final Scalar CYAN_LOW = new Scalar(75, 90, 230);
+    private static final Scalar CYAN_HIGH = new Scalar(100, 255, 255);
+
+    // Without a grid: around the board outline, 1.8x wide since the pose can trail.
+    private static final double OUTLINE_LONG = 33, OUTLINE_SHORT = 21.5, OUTLINE_SEARCH = 1.8;
     private static final int CONFIRM = 3, WINDOW = 5;
 
     private final ArrayDeque<State> recent = new ArrayDeque<>();
@@ -65,14 +71,22 @@ public final class OledScreenDetector {
         confirmed = State.NOT_SEEN;
     }
 
-    public synchronized Result detect(Bitmap frame, BreadboardLattice lattice) {
-        // Without the grid nothing is known about the screen, so the last answer stands.
-        if (lattice == null) return new Result(confirmed, null, "hole grid not fitted");
+    /** @param outline board corners for when the grid does not fit, or null */
+    public synchronized Result detect(Bitmap frame, BreadboardLattice lattice, float[] outline) {
+        if (lattice == null)
+            return outline == null
+                    ? new Result(confirmed, null, "hole grid not fitted") :
+                    litByOutline(frame, outline);
 
         Mat canonical = canonical(frame, lattice), hsv = new Mat(), dark = new Mat();
 
         try {
             Imgproc.cvtColor(canonical, hsv, Imgproc.COLOR_RGB2HSV);
+            double cyan = cyanPitches(hsv);
+
+            if (cyan >= LIT_MIN_SQUARE_PITCHES)
+                return new Result(vote(State.LIT), null,
+                        String.format(Locale.US, "%.2f sq pitches lit cyan", cyan));
 
             List<Mat> channels = new ArrayList<>();
             Core.split(hsv, channels);
@@ -141,6 +155,50 @@ public final class OledScreenDetector {
             hsv.release();
             dark.release();
         }
+    }
+
+    /** Without the grid only lit pixels can be told apart, so a dark screen is not voted. */
+    private Result litByOutline(Bitmap frame, float[] outline) {
+        double cx = 0, cy = 0;
+
+        for (int i = 0; i < 4; i++) {
+            cx += outline[i * 2] / 4;
+            cy += outline[i * 2 + 1] / 4;
+        }
+
+        double width = OUTLINE_LONG * OUTLINE_SEARCH * PITCH;
+        double height = OUTLINE_SHORT * OUTLINE_SEARCH * PITCH;
+        Point[] source = new Point[4], target = {new Point(0, 0), new Point(width, 0),
+                new Point(width, height), new Point(0, height)};
+
+        for (int i = 0; i < 4; i++) {
+            source[i] = new Point((cx + (outline[i * 2] - cx) * OUTLINE_SEARCH) * frame.getWidth(),
+                    (cy + (outline[i * 2 + 1] - cy) * OUTLINE_SEARCH) * frame.getHeight());
+        }
+
+        Mat hsv = warp(frame, source, target, new Size(width, height));
+
+        try {
+            Imgproc.cvtColor(hsv, hsv, Imgproc.COLOR_RGB2HSV);
+            double cyan = cyanPitches(hsv);
+
+            if (cyan >= LIT_MIN_SQUARE_PITCHES)
+                return new Result(vote(State.LIT), null,
+                        String.format(Locale.US, "%.2f sq pitches lit cyan (no grid)", cyan));
+
+            return new Result(confirmed, null, "hole grid not fitted");
+        } finally {
+            hsv.release();
+        }
+    }
+
+    /** Lit screen pixels, in square pitches. */
+    private static double cyanPitches(Mat hsv) {
+        Mat cyan = new Mat();
+        Core.inRange(hsv, CYAN_LOW, CYAN_HIGH, cyan);
+        double pitches = Core.countNonZero(cyan) / (double) (PITCH * PITCH);
+        cyan.release();
+        return pitches;
     }
 
     /** A canonical box as {first column, low row, last column, high row}. */

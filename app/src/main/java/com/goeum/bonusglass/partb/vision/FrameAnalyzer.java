@@ -32,6 +32,7 @@ public final class FrameAnalyzer {
 
     private volatile PartBodyDetector.Result lastParts;   // seen, maybe not yet remembered
     private volatile double[] oledBox;
+    private volatile float[] boardOutline;   // of the last fitGrid frame, for when the grid fails
     private volatile List<double[]> lastMask = new ArrayList<>();
 
     /** The wire search mask used on the last frame, in lattice units (debugging, benchmark). */
@@ -62,16 +63,20 @@ public final class FrameAnalyzer {
         public final List<JumperWireDetector.Jumper> jumpers;
         public final PartBodyDetector.Result parts;
         public final OledScreenDetector.Result oled;   // null when the circuit has no OLED
+
+        /** null when the circuit has no LED or the board was not found */
+        public final LedGlowDetector.Glow ledGlow;
         public final long resistorMs, powerMs, jumperMs, partsMs;
 
         Reading(ResistorDetectionResult resistor, PowerLeadDetector.Result power,
                 List<JumperWireDetector.Jumper> jumpers, PartBodyDetector.Result parts,
-                OledScreenDetector.Result oled, long[] ms) {
+                OledScreenDetector.Result oled, LedGlowDetector.Glow ledGlow, long[] ms) {
             this.resistor = resistor;
             this.power = power;
             this.jumpers = jumpers;
             this.parts = parts;
             this.oled = oled;
+            this.ledGlow = ledGlow;
 
             resistorMs = ms[0];
             powerMs = ms[1];
@@ -83,6 +88,7 @@ public final class FrameAnalyzer {
     /** The hole grid for a tracked frame, or null when the pose is unsure or the fit fails. */
     public BreadboardLattice fitGrid(BoardTrackingResult result, int rotation, boolean turnedAround,
                                      BreadboardLattice previous) {
+        boardOutline = result.hasReliablePose() ? result.outlineOrBoard() : null;
         return result.hasReliablePose() && result.holeCenters != null
                 ? BreadboardLattice.fit(result.holeCenters, result.boardCorners, BOARD_COLUMNS,
                 rotation, turnedAround, previous) : null;
@@ -137,14 +143,19 @@ public final class FrameAnalyzer {
         }
 
         PartBodyDetector.Result partsResult = parts.detect(frame, lattice, taken);
-        OledScreenDetector.Result oledResult = hasOled ? oled.detect(frame, lattice) : null;
+        OledScreenDetector.Result oledResult =
+                hasOled ? oled.detect(frame, lattice, boardOutline) : null;
+        float[] outline = boardOutline;
+        LedGlowDetector.Glow glow =
+                parts.ledExpected() && outline != null ? LedGlowDetector.glow(frame, outline) :
+                        null;
 
         lastParts = partsResult;
 
         if (oledResult != null && oledResult.glassBox != null) oledBox = oledResult.glassBox;
 
         ms[3] = SystemClock.elapsedRealtime() - start;
-        return new Reading(resistorResult, powerResult, wires, partsResult, oledResult, ms);
+        return new Reading(resistorResult, powerResult, wires, partsResult, oledResult, glow, ms);
     }
 
     /** Part bodies that would read as wires (buttons, the OLED), in lattice units. */

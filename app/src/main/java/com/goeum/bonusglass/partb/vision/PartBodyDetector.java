@@ -92,6 +92,10 @@ public final class PartBodyDetector {
         if (!expected) leds.reset();
     }
 
+    public synchronized boolean ledExpected() {
+        return findLed;
+    }
+
     public synchronized void reset() {
         leds.reset();
         buttons.reset();

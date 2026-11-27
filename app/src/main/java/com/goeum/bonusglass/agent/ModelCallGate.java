@@ -45,7 +45,8 @@ public final class ModelCallGate {
         if (sent == null)
             return sendNow(trigger, nowMs);                 // the first look
 
-        if (trigger.startsWith("screen_")) withheldScreenTrigger = trigger;
+        if (trigger.startsWith("screen_") || trigger.equals("led_lit"))
+            withheldScreenTrigger = trigger;
 
         if (current.equals(sent)) {
             withheldScreenTrigger = null;

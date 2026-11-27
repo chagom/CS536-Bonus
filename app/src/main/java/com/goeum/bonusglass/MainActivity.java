@@ -334,6 +334,15 @@ public class MainActivity extends AppCompatActivity {
     // Glare on a hand or wire can read lit for a frame or two; a real screen stays lit.
     private static final int LIT_SAMPLES_TO_TRUST = 6;
 
+    /** The LED lit while the button was held: the whole loop is closed. */
+    private volatile boolean ledLitSeen;
+    private boolean ledLitReported;
+    private int ledLitHistory;   // the last four readings, one bit each
+
+    // The LED lights only while the button is held, and flickers: 2 lit of 4 is enough.
+    private static final int LED_LIT_READINGS_TO_TRUST = 2;
+    private static final String LED_DONE = "DONE (LED lit)";
+
     private volatile OledScreenDetector.State latestOled =
             OledScreenDetector.State.NOT_SEEN;
     private volatile PartBodyDetector.Result latestParts;
@@ -1334,6 +1343,18 @@ public class MainActivity extends AppCompatActivity {
                                 Log.i("OledScreen", oled.state + " | " + oled.detail);
                             }
 
+                            if (reading.ledGlow != null) {
+                                ledLitHistory =
+                                        (ledLitHistory << 1 | (reading.ledGlow.lit() ? 1 : 0)) &
+                                                0b1111;
+
+                                if (Integer.bitCount(ledLitHistory) >= LED_LIT_READINGS_TO_TRUST &&
+                                        !ledLitSeen) {
+                                    ledLitSeen = true;
+                                    slog("led_lit", "pixels", reading.ledGlow.pixels);
+                                }
+                            }
+
                             // Hands on the board give partial, wrong reads; keep what was known.
                             boolean handsOn = lastHandsActiveMs >= 0
                                     && SystemClock.elapsedRealtime() - lastHandsActiveMs <
@@ -1528,7 +1549,9 @@ public class MainActivity extends AppCompatActivity {
         logVerdictChange(seen, e);
 
         if (!"arduino-dino-game".equals(activeCircuit.id))
-            coverageSummary.setText(String.format(Locale.US, "Coverage · %.0f%%", e.coverage * 100));
+            coverageSummary.setText(ledLitSeen
+                    ? "Coverage · 100% · LED lit" :
+                    String.format(Locale.US, "Coverage · %.0f%%", e.coverage * 100));
 
         // Only the LED scenarios have a calibrated camera profile; others stay UNKNOWN.
         boolean controlledLedProfile = "led-button".equals(activeCircuit.id)
@@ -1643,6 +1666,8 @@ public class MainActivity extends AppCompatActivity {
             if (gameCircuit) {
                 state = GameWiringProof.state(
                         net.id, proven, byScreen, seenByAi, wrongByAi, state);
+            } else if (ledLitSeen) {
+                state = LED_DONE;
             }
 
             String mark = state.startsWith("DONE") ? "✓ " : state.equals("SEEN BY AI") ? "◐ "
@@ -1659,7 +1684,9 @@ public class MainActivity extends AppCompatActivity {
                 + (gameCircuit ?
                 "proven by the Arduino; DONE (screen on) = the camera sees the display lit, which "
                 + "proves its power, SDA and SCL"
-                : "seen by the camera")
+                : "seen by the camera; " + LED_DONE +
+                " = the camera saw the LED light with the button held, which proves every "
+                + "connection")
                 + ", SEEN BY AI / LOOKS WRONG (AI) = your own earlier judgment from the photo, "
                 + "UNKNOWN = not proven yet, NOT YET = seen missing): "
                 + String.join(", ", progressWords);
@@ -2164,6 +2191,10 @@ public class MainActivity extends AppCompatActivity {
 
         reportedOled = null;
         screenLitSeen = false;
+
+        ledLitSeen = false;
+        ledLitReported = false;
+        ledLitHistory = 0;
 
         screenNow = null;
         litSamples = 0;
@@ -3125,6 +3156,12 @@ public class MainActivity extends AppCompatActivity {
             }
         }
 
+        if (ledLitSeen && !ledLitReported) {
+            ledLitReported = true;
+
+            if (trigger == null) trigger = "led_lit";
+        }
+
         if (agentNow != null) agentNow.noteBoardState(boardChangeKey(), now);
 
         boolean handsOn = lastHandsActiveMs >= 0 && now - lastHandsActiveMs < HANDS_RECENT_MS;
@@ -3315,7 +3352,7 @@ public class MainActivity extends AppCompatActivity {
                 + (resistor == null ? "" : resistor.terminalA + "-" + resistor.terminalB)
                 + "|" + (ledMemory.current() != null) + "|" + buttonMemory.all().size()
                 + "|" + PowerLeadDetector.summary(positiveLead(), groundLead())
-                + "|" + reportedOled + "|" + emptyBoardCaptured;
+                + "|" + reportedOled + "|" + ledLitSeen + "|" + emptyBoardCaptured;
     }
 
     /** What has been detected, in a corner of the phone video and the glasses view. */
@@ -3438,6 +3475,8 @@ public class MainActivity extends AppCompatActivity {
                     lines.add("OLED screen: not seen");
             }
         }
+
+        if (ledLitSeen) lines.add("LED: seen lit while the button was held, so the circuit works");
 
         String progress = connectionProgress;
 

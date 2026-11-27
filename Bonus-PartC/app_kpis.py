@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """AI-app KPIs (Part B user experience) from the app's session logs.
 
     python3 Bonus-PartC/app_kpis.py <session.jsonl> [more ...]

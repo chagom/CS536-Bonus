@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Summarizes what the phone app recognized during a replay, from a saved logcat.
 
     adb -s <phone> logcat -c

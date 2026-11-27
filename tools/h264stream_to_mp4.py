@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Converts a recorded glasses stream (curl -i of GET /h264) to a raw .h264 and an .mp4.
 
 Recording format: HTTP response headers, then packets of

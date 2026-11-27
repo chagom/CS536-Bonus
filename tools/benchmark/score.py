@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Scores benchmark results against tools/benchmark/truth.py.
 
     python3 tools/benchmark/score.py                 # every recording with results

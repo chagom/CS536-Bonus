@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Pulls the frames to score from each step of a recorded session.
 
     python3 tools/benchmark/make_frames.py                      # every recording in truth.py

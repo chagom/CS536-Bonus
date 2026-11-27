@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Runs field trials: the phone app streams from the glasses for a fixed time, then its metrics
 CSV, its log and the run's conditions are saved. No model calls (the assistant URL is dead).
 
@@ -132,6 +131,47 @@ def run_uplink(args, phone):
     say("All runs done.")
 
 
+def run_transport(args, phone):
+    """Part D: the instrumented DownlinkTrial alternates HTTP/3 (QUIC_HOST, the VM's certificate
+    name, code QUIC_ACCESS_CODE) and HTTP/1.1 (VM_HOST, code REPLAY_ACCESS_CODE) runs, so both see
+    the same network minutes. Saves run-NN.down-phone.csv/.txt and run-NN.json, protocol in each."""
+    hosts = {"h3": (os.environ.get("QUIC_HOST"), os.environ.get("QUIC_ACCESS_CODE")),
+             "h1": (os.environ.get("VM_HOST"), os.environ.get("REPLAY_ACCESS_CODE"))}
+    if not all(h and c for h, c in hosts.values()):
+        sys.exit("--direction transport needs QUIC_HOST, QUIC_ACCESS_CODE, VM_HOST and REPLAY_ACCESS_CODE.")
+    out_dir = os.path.join(ROOT, "raw", args.condition)
+    os.makedirs(out_dir, exist_ok=True)
+    first = 1 + sum(1 for name in os.listdir(out_dir) if name.endswith(".json"))
+    for run in range(first, first + args.runs):
+        protocol = "h3" if run % 2 else "h1"
+        host, code = hosts[protocol]
+        say(f"Run {run}, {'QUIC' if protocol == 'h3' else 'TCP'}.")
+        started = time.time()
+        result = subprocess.run(["adb", "-s", phone, "shell", "am", "instrument", "-w", "-e", "class",
+                                 f"{APP}.DownlinkTrial", "-e", "protocol", protocol, "-e", "host", host,
+                                 "-e", "code", code, "-e", "seconds", str(args.seconds),
+                                 f"{APP}.test/androidx.test.runner.AndroidJUnitRunner"],
+                                capture_output=True, text=True).stdout
+        name = os.path.join(out_dir, f"run-{run:02d}")
+        for remote, local in (("phone.csv", ".down-phone.csv"), ("phone.txt", ".down-phone.txt")):
+            with open(name + local, "w") as f:
+                f.write(adb("exec-out", "run-as", APP, "cat", f"files/downlink/{remote}", serial=phone))
+        meta = {"condition": args.condition, "run": run, "start_unix": started, "seconds": args.seconds,
+                "direction": "transport", "protocol": protocol, "phone_ssid": ssid(phone),
+                "ok": "OK (1 test)" in result}
+        if args.ask_radio:
+            say("What did the iPhone show?")
+            answer = ""
+            while answer not in ("5", "l", "m"):
+                answer = input(f"  run {run}: iPhone showed 5 = 5G only, l = LTE only, m = both: ").strip().lower()
+            meta["radio"] = {"5": "5G", "l": "LTE", "m": "mixed"}[answer]
+        with open(name + ".json", "w") as f:
+            json.dump(meta, f, indent=1)
+        print(f"  saved {name}.down-* ({protocol}, {'ok' if meta['ok'] else 'FAILED'}, {meta['phone_ssid']})", flush=True)
+        time.sleep(3)
+    say("All runs done.")
+
+
 def fetch(url, timeout=5):
     try:
         with urllib.request.urlopen(url, timeout=timeout) as reply:
@@ -154,14 +194,18 @@ def main():
     parser.add_argument("--url", help="stream URL for --network remote, e.g. https://….trycloudflare.com/h264")
     parser.add_argument("--assistant", help="assistant server URL (the VM tunnel, e.g. http://<vm>:9095); "
                         "its code comes from AGENT_ACCESS_CODE. Without it the assistant URL points nowhere.")
-    parser.add_argument("--direction", choices=["down", "up"], default="down",
-                        help="up: the phone sends --clip to the VM's uplink receiver (needs VM_SSH)")
+    parser.add_argument("--direction", choices=["down", "up", "transport"], default="down",
+                        help="up: the phone sends --clip to the VM's uplink receiver (needs VM_SSH); "
+                             "transport: HTTP/3 and HTTP/1.1 downlink runs in turn (no CV), for Part D")
     parser.add_argument("--clip", default="recordings/x3pro-controlled-01-clip060-120.h264stream")
     args = parser.parse_args()
 
     phone = phone_serial()
     if args.direction == "up":
         run_uplink(args, phone)
+        return
+    if args.direction == "transport":
+        run_transport(args, phone)
         return
     if args.network == "usb":
         adb("forward", "tcp:8081", "tcp:8081", serial=GLASSES)

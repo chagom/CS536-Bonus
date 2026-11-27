@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """BonusGlass agent server.
 
 Runs on the laptop and holds the model API key, so the phone app never does.

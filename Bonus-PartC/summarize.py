@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Summarizes field-trial CSVs from run_trials.py: one line per condition, with each KPI's
 mean, median, standard deviation and 95th percentile over its runs.
 
@@ -42,6 +41,40 @@ def run_kpis(path):
         "board_fill": statistics.mean(num(r, "board_fill") for r in seen) if seen else 0,
         "zoom": statistics.mean(num(r, "zoom") for r in rows),
     }
+
+
+def arrival_kpis(rows, prefix):
+    """Throughput, fps, jitter and stalls from packet arrivals (arrival_ms, pts_us, bytes)."""
+    rows = [r for r in rows if float(r["arrival_ms"]) >= SKIP_S * 1000]
+    if len(rows) < 10:
+        return None
+    seconds = (float(rows[-1]["arrival_ms"]) - float(rows[0]["arrival_ms"])) / 1000
+    jitter, stalls, stall_ms = 0.0, 0, 0.0
+    for a, b in zip(rows, rows[1:]):
+        arrival = float(b["arrival_ms"]) - float(a["arrival_ms"])
+        expected = (int(b["pts_us"]) - int(a["pts_us"])) / 1000
+        if expected <= 0:
+            continue
+        jitter += (abs(arrival - expected) - jitter) / 16   # RFC 3550, as on the phone
+        if arrival > max(200, 3 * expected):
+            stalls += 1
+            stall_ms += arrival - expected
+    return {prefix + "mbps": sum(int(r["bytes"]) for r in rows) * 8 / 1e6 / max(seconds, 1e-6),
+            prefix + "fps": len(rows) / max(seconds, 1e-6), prefix + "jitter_ms": jitter,
+            prefix + "stalls": stalls, prefix + "stall_s": stall_ms / 1000}
+
+
+def transport_kpis(base):
+    """One DownlinkTrial run (Part D): arrivals on the phone, plus time to the first packet."""
+    try:
+        rows = list(csv.DictReader(open(base + ".down-phone.csv")))
+        info = dict(line.strip().split("=", 1) for line in open(base + ".down-phone.txt") if "=" in line)
+    except OSError:
+        return None
+    kpis = arrival_kpis(rows, "")
+    if kpis:
+        kpis["first_packet_ms"] = float(info.get("first_packet_ms", -1))
+    return kpis
 
 
 def uplink_kpis(base):
@@ -98,6 +131,23 @@ def main():
     names = args or sorted(d for d in os.listdir(os.path.join(ROOT, "raw")) if os.path.isdir(os.path.join(ROOT, "raw", d)))
     out = []
     for name in names:
+        transport = sorted(glob.glob(os.path.join(ROOT, "raw", name, "run-*.down-phone.csv")))
+        for protocol in ("h3", "h1") if transport else ():
+            bases = [p[:-len(".down-phone.csv")] for p in transport]
+            pairs = [(b, json.load(open(b + ".json"))) for b in bases if os.path.exists(b + ".json")]
+            pairs = [(b, m) for b, m in pairs if m.get("protocol") == protocol and (not radio or m.get("radio") == radio)]
+            runs = [k for k in (transport_kpis(b) for b, _ in pairs) if k]
+            if not runs:
+                continue
+            print(f"\n{name} ({protocol}): {len(runs)} runs, network {sorted({m.get('phone_ssid') for _, m in pairs})}")
+            print(f"  {'KPI':14s} {'mean':>8s} {'median':>8s} {'sd':>8s} {'p95':>8s}")
+            for key in runs[0]:
+                mean, median, sd, p95 = describe([r[key] for r in runs])
+                print(f"  {key:14s} {mean:8.2f} {median:8.2f} {sd:8.2f} {p95:8.2f}")
+                out.append({"condition": f"{name}-{protocol}", "kpi": key, "runs": len(runs), "mean": mean,
+                            "median": median, "sd": sd, "p95": p95})
+        if transport:
+            continue
         uplink = sorted(glob.glob(os.path.join(ROOT, "raw", name, "run-*.up-vm.csv")))
         if uplink:
             bases = [p[:-len(".up-vm.csv")] for p in uplink]

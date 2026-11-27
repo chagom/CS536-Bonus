@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Receives an uplink stream from the phone (Part C), for the VM.
 
 The phone sends "POST /up HTTP/1.1" with an X-Access-Code header, a blank line, then packets in

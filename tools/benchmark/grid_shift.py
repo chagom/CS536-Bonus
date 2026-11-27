@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Per frame, how far the whole grid sat from the truth (columns, rows), read from the resistor,
 buttons and wires that are within one hole; and what the lattice fit decided in that frame.
 

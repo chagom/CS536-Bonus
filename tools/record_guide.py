@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Talks the wearer through a recording in RECORDING_PLAN.md, so nobody has to count seconds.
 
 For each step it says what to do and waits for Enter. It then waits for the hold time, takes

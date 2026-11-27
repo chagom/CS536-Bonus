@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Checks that the Arduino's Wi-Fi reports reach this laptop, e.g. on the school network.
 
     python3 tools/wifi_check.py

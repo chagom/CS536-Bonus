@@ -2,9 +2,7 @@ package com.goeum.bonusglass.partb.circuit;
 
 import java.util.Objects;
 
-/**
- * Stable identity of one terminal on one component instance.
- */
+/** Stable identity of one terminal on one component instance. */
 public final class TerminalRef implements Comparable<TerminalRef> {
     public final String componentId;
     public final String terminalId;
@@ -21,7 +19,9 @@ public final class TerminalRef implements Comparable<TerminalRef> {
     @Override
     public boolean equals(Object other) {
         if (this == other) return true;
+
         if (!(other instanceof TerminalRef)) return false;
+
         TerminalRef that = (TerminalRef) other;
         return componentId.equals(that.componentId) && terminalId.equals(that.terminalId);
     }
@@ -34,7 +34,8 @@ public final class TerminalRef implements Comparable<TerminalRef> {
     @Override
     public int compareTo(TerminalRef other) {
         int componentComparison = componentId.compareTo(other.componentId);
-        return componentComparison != 0 ? componentComparison : terminalId.compareTo(other.terminalId);
+        return componentComparison != 0 ? componentComparison :
+                terminalId.compareTo(other.terminalId);
     }
 
     @Override
@@ -46,6 +47,7 @@ public final class TerminalRef implements Comparable<TerminalRef> {
         if (value == null || value.trim().isEmpty()) {
             throw new IllegalArgumentException(name + " must not be blank");
         }
+
         return value.trim();
     }
 }

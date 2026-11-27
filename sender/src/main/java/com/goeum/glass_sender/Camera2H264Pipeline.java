@@ -32,6 +32,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.nio.ByteBuffer;
 
+import android.hardware.camera2.TotalCaptureResult;
+
 public final class Camera2H264Pipeline implements Closeable {
     public interface PreviewListener {
         void onPreviewJpeg(byte[] jpeg);
@@ -47,22 +49,27 @@ public final class Camera2H264Pipeline implements Closeable {
     private final PreviewListener previewListener;
 
     private ImageReader imageReader;
+
     // Full-sensor JPEG stills for the assistant; null when the device cannot add the stream.
     private ImageReader stillReader;
     private final List<StillListener> pendingStills = new ArrayList<>();
     private int autoFocusMode = CaptureRequest.CONTROL_AF_MODE_OFF;
+
     // Digital zoom: the part of the sensor sent as video and stills (null = whole sensor).
     private Rect activeArray;
     private Rect cropRegion;
     // Logging only: counts the frames the camera delivers for the stream.
-    private final CameraCaptureSession.CaptureCallback frameCounter = new CameraCaptureSession.CaptureCallback() {
-        @Override public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request,
-                                                 android.hardware.camera2.TotalCaptureResult result) {
+    private final CameraCaptureSession.CaptureCallback frameCounter =
+            new CameraCaptureSession.CaptureCallback() {
+        @Override
+        public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request,
+                                       TotalCaptureResult result) {
             StreamStats.cameraFrame();
         }
     };
     private CaptureRequest.Builder repeatingRequest;
     private long previewFrameCount;
+
     private static final String TAG = "Camera2H264Pipeline";
 
     private final Context context;
@@ -77,11 +84,13 @@ public final class Camera2H264Pipeline implements Closeable {
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
     private SurfaceH264Encoder encoder;
+
     private volatile boolean closed;
 
     public Camera2H264Pipeline(Context context, int width, int height, int frameRate, int bitRate,
                                int previewFrameInterval, int previewJpegQuality,
-                               SurfaceH264Encoder.Listener listener, PreviewListener previewListener) {
+                               SurfaceH264Encoder.Listener listener,
+                               PreviewListener previewListener) {
         this.context = context;
         this.width = width;
         this.height = height;
@@ -115,15 +124,18 @@ public final class Camera2H264Pipeline implements Closeable {
 
         verifySize(characteristics);
         activeArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+
         Range<Integer> fpsRange = chooseFpsRange(characteristics);
         autoFocusMode = chooseAutoFocusMode(characteristics);
         Size stillSize = chooseStillSize(characteristics);
+
         if (stillSize != null) {
             stillReader = ImageReader.newInstance(stillSize.getWidth(), stillSize.getHeight(),
                     ImageFormat.JPEG, 2);
             stillReader.setOnImageAvailableListener(this::handleStillImage, cameraHandler);
             Log.i(TAG, "Still capture size " + stillSize);
         }
+
         Log.i(TAG, "Opening camera " + cameraId + " | FPS range " + fpsRange);
 
         try {
@@ -254,32 +266,37 @@ public final class Camera2H264Pipeline implements Closeable {
         return CaptureRequest.CONTROL_AF_MODE_OFF;
     }
 
-    /**
-     * Zooms into part of the sensor. centerX/centerY are in sensor coordinates (0..1, before
-     * any display rotation); the window keeps the sensor's aspect ratio and stays on the sensor.
-     * Safe to call before or after the session starts.
-     */
+    /** Zooms into part of the sensor (0..1, before rotation), keeping its aspect ratio. */
     public void setCrop(float zoom, float centerX, float centerY) {
         Handler handler = cameraHandler;
+
         if (handler == null) return;
+
         handler.post(() -> {
             Rect array = activeArray;
+
             if (array == null) return;
+
             float clampedZoom = Math.max(1f, zoom);
-            // The ISP aligns the window to even pixels, so keep every edge even and inside the
-            // sensor; an odd window rounded up past the edge stops the camera.
+
+            // Keep the window's edges even and on the sensor, or the camera stops.
             int cropWidth = ((int) (array.width() / clampedZoom)) & ~1;
             int cropHeight = ((int) (array.height() / clampedZoom)) & ~1;
             int left = Math.round(centerX * array.width() - cropWidth / 2f);
             int top = Math.round(centerY * array.height() - cropHeight / 2f);
+
             left = Math.max(0, Math.min(array.width() - cropWidth, left)) & ~1;
             top = Math.max(0, Math.min(array.height() - cropHeight, top)) & ~1;
             cropRegion = clampedZoom <= 1f ? null : new Rect(array.left + left, array.top + top,
                     array.left + left + cropWidth, array.top + top + cropHeight);
-            Log.i(TAG, "Crop region " + (cropRegion == null ? "full sensor" : cropRegion.toShortString()));
+            Log.i(TAG, "Crop region "
+                    + (cropRegion == null ? "full sensor" : cropRegion.toShortString()));
+
             CameraCaptureSession session = captureSession;
             CaptureRequest.Builder request = repeatingRequest;
+
             if (session == null || request == null || closed) return;
+
             try {
                 request.set(CaptureRequest.SCALER_CROP_REGION,
                         cropRegion != null ? cropRegion : array);
@@ -295,47 +312,62 @@ public final class Camera2H264Pipeline implements Closeable {
         StreamConfigurationMap map =
                 characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.JPEG);
+
         if (sizes == null) return null;
+
         Size best = null;
+
         for (Size size : sizes) {
             boolean sameAspect = (long) size.getWidth() * height == (long) size.getHeight() * width;
+
             if (sameAspect && (best == null
                     || (long) size.getWidth() * size.getHeight()
                     > (long) best.getWidth() * best.getHeight())) {
                 best = size;
             }
         }
+
         return best;
     }
 
     /** Captures one full-resolution JPEG without interrupting the video stream. */
     public void captureStill(StillListener stillListener) {
         Handler handler = cameraHandler;
+
         if (handler == null) {
             stillListener.onStill(null);
             return;
         }
+
         handler.post(() -> {
             CameraCaptureSession session = captureSession;
             CameraDevice device = cameraDevice;
+
             if (closed || session == null || device == null || stillReader == null) {
                 stillListener.onStill(null);
                 return;
             }
+
             boolean alreadyCapturing = !pendingStills.isEmpty();
             pendingStills.add(stillListener);
+
             if (alreadyCapturing) return;
+
             try {
                 CaptureRequest.Builder request =
                         device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
                 request.addTarget(stillReader.getSurface());
                 request.addTarget(encoder.getInputSurface());
+
                 request.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
                 request.set(CaptureRequest.CONTROL_AF_MODE, autoFocusMode);
                 request.set(CaptureRequest.JPEG_QUALITY, (byte) 90);
+
                 // Keep sensor orientation so the still lines up with the unrotated stream frames.
                 request.set(CaptureRequest.JPEG_ORIENTATION, 0);
+
                 if (cropRegion != null) request.set(CaptureRequest.SCALER_CROP_REGION, cropRegion);
+
                 StreamStats.still("requested");
                 session.capture(request.build(), null, handler);
             } catch (Exception error) {
@@ -347,10 +379,13 @@ public final class Camera2H264Pipeline implements Closeable {
 
     private void handleStillImage(ImageReader reader) {
         Image image = reader.acquireLatestImage();
+
         if (image == null) return;
+
         try {
             ByteBuffer buffer = image.getPlanes()[0].getBuffer();
             byte[] jpeg = new byte[buffer.remaining()];
+
             buffer.get(jpeg);
             deliverStill(jpeg);
         } finally {
@@ -362,6 +397,7 @@ public final class Camera2H264Pipeline implements Closeable {
         StreamStats.still(jpeg == null ? "failed" : "delivered");
         List<StillListener> listeners = new ArrayList<>(pendingStills);
         pendingStills.clear();
+
         for (StillListener stillListener : listeners) stillListener.onStill(jpeg);
     }
 
@@ -371,6 +407,7 @@ public final class Camera2H264Pipeline implements Closeable {
             Surface encoderSurface = encoder.getInputSurface();
             Surface imageSurface = imageReader.getSurface();
             List<Surface> outputs = new ArrayList<>(Arrays.asList(imageSurface, encoderSurface));
+
             if (withStill) outputs.add(stillReader.getSurface());
 
             device.createCaptureSession(
@@ -391,21 +428,26 @@ public final class Camera2H264Pipeline implements Closeable {
 
                                 request.addTarget(imageSurface);
                                 request.addTarget(encoderSurface);
-                                request.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+                                request.set(CaptureRequest.CONTROL_MODE,
+                                        CaptureRequest.CONTROL_MODE_AUTO);
                                 request.set(CaptureRequest.CONTROL_AF_MODE, autoFocusMode);
                                 request.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
                                         CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_60HZ);
 
                                 if (fpsRange != null) {
-                                    request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange);
+                                    request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                                            fpsRange);
                                 }
+
                                 if (cropRegion != null) {
                                     request.set(CaptureRequest.SCALER_CROP_REGION, cropRegion);
                                 }
 
                                 repeatingRequest = request;
-                                session.setRepeatingRequest(request.build(), frameCounter, cameraHandler);
-                                Log.i(TAG, "Camera2 Surface streaming started | AF mode " + autoFocusMode);
+                                session.setRepeatingRequest(request.build(), frameCounter,
+                                        cameraHandler);
+                                Log.i(TAG, "Camera2 Surface streaming started | AF mode "
+                                        + autoFocusMode);
                             } catch (Exception error) {
                                 Log.e(TAG, "Unable to start Camera2 capture", error);
                             }
@@ -421,6 +463,7 @@ public final class Camera2H264Pipeline implements Closeable {
                                 createSession(device, fpsRange, autoFocusMode, false);
                                 return;
                             }
+
                             Log.e(TAG, "Camera2 session configuration failed");
                         }
                     },

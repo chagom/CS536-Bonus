@@ -9,6 +9,10 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
+import android.os.Build;
+
+import java.util.Locale;
+
 public class H264Encoder implements Closeable {
     public interface Listener {
         void onH264Packet(
@@ -55,7 +59,7 @@ public class H264Encoder implements Closeable {
         format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 0);
 
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 29) {
             format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
         }
 
@@ -75,11 +79,11 @@ public class H264Encoder implements Closeable {
                     MediaCodec.createEncoderByType(MIME_TYPE);
         }
 
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= 26) {
             format.setInteger(MediaFormat.KEY_LATENCY, 0);
         }
 
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
+        if (Build.VERSION.SDK_INT >= 30) {
             try {
                 MediaCodecInfo.CodecCapabilities capabilities =
                         createdEncoder.getCodecInfo().getCapabilitiesForType(MIME_TYPE);
@@ -102,7 +106,8 @@ public class H264Encoder implements Closeable {
             encoder.start();
 
             Log.i(TAG, "Started " + encoder.getName()
-                    + " | " + width + "x" + height + " | " + frameRate + "fps" + " | " + bitRate + "bps");
+                    + " | " + width + "x" + height + " | " + frameRate + "fps" + " | " + bitRate +
+                    "bps");
 
         } catch (Exception error) {
             try {
@@ -113,11 +118,12 @@ public class H264Encoder implements Closeable {
             throw new IOException("Unable to start H.264 encoder", error);
         }
     }
+
     public synchronized void encodeNv21(
             byte[] nv21,
             long presentationTimeUs
     ) {
-        if (closed || nv21 == null) { return; }
+        if (closed || nv21 == null) {return;}
 
         int expectedSize = width * height * 3 / 2;
 
@@ -129,10 +135,12 @@ public class H264Encoder implements Closeable {
         try {
             drainOutput();
             int inputIndex = encoder.dequeueInputBuffer(0);
-            if (inputIndex < 0) { return; }
+
+            if (inputIndex < 0) {return;}
 
             ByteBuffer inputBuffer = encoder.getInputBuffer(inputIndex);
-            if (inputBuffer == null) { return; }
+
+            if (inputBuffer == null) {return;}
 
             nv21ToNv12(nv21, nv12Buffer, width, height);
             inputBuffer.clear();
@@ -163,14 +171,14 @@ public class H264Encoder implements Closeable {
         while (!closed) {
             int outputIndex = encoder.dequeueOutputBuffer(bufferInfo, 0);
 
-            if (outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER) { return; }
+            if (outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {return;}
 
             if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 Log.i(TAG, "Output format: " + encoder.getOutputFormat());
                 continue;
             }
 
-            if (outputIndex < 0) { continue; }
+            if (outputIndex < 0) {continue;}
 
             ByteBuffer outputBuffer =
                     encoder.getOutputBuffer(outputIndex);
@@ -186,16 +194,18 @@ public class H264Encoder implements Closeable {
 
                 if (listener != null) {
                     listener.onH264Packet(packet, bufferInfo.presentationTimeUs, bufferInfo.flags);
+
                     if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                         outputFrameCount++;
 
                         if (outputFrameCount % 30 == 0) {
                             long now = System.nanoTime();
                             double fps = 30 * 1_000_000_000.0 / (now - outputWindowStarted);
+
                             outputWindowStarted = now;
 
                             Log.i(TAG, String.format(
-                                    java.util.Locale.US,
+                                    Locale.US,
                                     "Encoded output FPS: %.1f",
                                     fps
                             ));
@@ -208,13 +218,7 @@ public class H264Encoder implements Closeable {
         }
     }
 
-    /**
-     * Camera1 NV21:
-     * Y + VU VU VU
-     *
-     * NV12 for MediaCodec COLOR_FormatYUV420SemiPlanar:
-     * Y + UV UV UV
-     */
+    /** NV21 (Y + VU) to NV12 (Y + UV). */
     private static void nv21ToNv12(byte[] nv21, byte[] nv12, int width, int height) {
         int frameSize = width * height;
         int totalSize = frameSize * 3 / 2;
@@ -238,7 +242,7 @@ public class H264Encoder implements Closeable {
 
     @Override
     public synchronized void close() {
-        if (closed) { return; }
+        if (closed) {return;}
 
         closed = true;
 

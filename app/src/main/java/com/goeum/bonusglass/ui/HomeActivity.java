@@ -9,9 +9,11 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.goeum.bonusglass.R;
 
 public final class HomeActivity extends AppCompatActivity {
-    @Override protected void onCreate(Bundle savedInstanceState) {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_home);
+
         Button start = findViewById(R.id.startNewAssemblyButton);
         start.setOnClickListener(view ->
                 startActivity(new Intent(this, CircuitSetupActivity.class)));

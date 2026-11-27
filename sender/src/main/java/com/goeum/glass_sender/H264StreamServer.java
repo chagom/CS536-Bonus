@@ -14,6 +14,8 @@ import java.net.Socket;
 import java.util.ArrayDeque;
 import java.util.Deque;
 
+import android.os.SystemClock;
+
 public final class H264StreamServer implements Closeable {
     private static final String TAG = "H264StreamServer";
     private static final int MAX_QUEUE_SIZE = 1;
@@ -25,9 +27,11 @@ public final class H264StreamServer implements Closeable {
     private final Deque<Packet> packets = new ArrayDeque<>();
 
     private volatile boolean running = true;
-    /** The viewer being streamed to. A newer viewer replaces it: over Wi-Fi a lost one can look alive for minutes. */
+
+    /** The current viewer; a newer one replaces it (a lost one can look alive for minutes). */
     private Socket currentClient;
     private boolean waitingForKeyFrame = true;
+
     /** Frames dropped for the current viewer, sent in the upper 16 bits of each packet's flags. */
     private int dropped;
 
@@ -39,7 +43,7 @@ public final class H264StreamServer implements Closeable {
         final byte[] data;
         final long presentationTimeUs;
         final int flags;
-        final long queuedAtMs = android.os.SystemClock.elapsedRealtime();
+        final long queuedAtMs = SystemClock.elapsedRealtime();
 
         Packet(byte[] data, long presentationTimeUs, int flags) {
             this.data = data;
@@ -53,7 +57,8 @@ public final class H264StreamServer implements Closeable {
     private final int videoHeight;
     private final int videoRotation;
 
-    public H264StreamServer(String glassName, int videoWidth, int videoHeight, int videoRotation) throws IOException {
+    public H264StreamServer(String glassName, int videoWidth, int videoHeight,
+                            int videoRotation) throws IOException {
         this.glassName = glassName;
         this.videoWidth = videoWidth;
         this.videoHeight = videoHeight;
@@ -103,10 +108,12 @@ public final class H264StreamServer implements Closeable {
                 StreamStats.published(false, 0);
                 return;
             }
+
             waitingForKeyFrame = false;
         }
 
         int cleared = 0;
+
         if (packets.size() >= MAX_QUEUE_SIZE) {
             Log.w(TAG, "Client is behind; dropping GOP and waiting for key frame");
             cleared = packets.size();
@@ -118,11 +125,13 @@ public final class H264StreamServer implements Closeable {
                 StreamStats.published(false, cleared);
                 return;
             }
+
             waitingForKeyFrame = false;
         }
 
         StreamStats.published(true, cleared);
-        packets.addLast(new Packet(data, presentationTimeUs, flags | Math.min(dropped, 0x7FFF) << 16));
+        packets.addLast(
+                new Packet(data, presentationTimeUs, flags | Math.min(dropped, 0x7FFF) << 16));
         notifyAll();
     }
 
@@ -133,6 +142,7 @@ public final class H264StreamServer implements Closeable {
             );
 
             String request = reader.readLine();
+
             if (request == null) return;
 
             int headerSize = request.length();
@@ -140,6 +150,7 @@ public final class H264StreamServer implements Closeable {
 
             while ((line = reader.readLine()) != null && !line.isEmpty()) {
                 headerSize += line.length();
+
                 if (headerSize > 8192) return;
             }
 
@@ -151,16 +162,13 @@ public final class H264StreamServer implements Closeable {
             takeOver(client);
 
             DataOutputStream output = new DataOutputStream(client.getOutputStream());
-            output.writeBytes(
-                    "HTTP/1.1 200 OK\r\n"
-                            + "Content-Type: application/x-bonusglass-h264\r\n"
-                            + "X-Glass-Device: " + glassName + "\r\n"
-                            + "X-Video-Width: " + videoWidth + "\r\n"
-                            + "X-Video-Height: " + videoHeight + "\r\n"
-                            + "X-Video-Rotation: " + videoRotation + "\r\n"
-                            + "Cache-Control: no-store\r\n"
-                            + "Connection: close\r\n\r\n"
-            );
+            output.writeBytes("HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: application/x-bonusglass-h264\r\n"
+                    + "X-Glass-Device: " + glassName + "\r\n"
+                    + "X-Video-Width: " + videoWidth + "\r\n"
+                    + "X-Video-Height: " + videoHeight + "\r\n"
+                    + "X-Video-Rotation: " + videoRotation + "\r\n"
+                    + "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
             output.flush();
 
             byte[] config;
@@ -169,6 +177,7 @@ public final class H264StreamServer implements Closeable {
 
             synchronized (this) {
                 while (running && codecConfig == null) wait(1000);
+
                 if (!running) return;
 
                 config = codecConfig;
@@ -183,14 +192,16 @@ public final class H264StreamServer implements Closeable {
 
                 synchronized (this) {
                     while (running && currentClient == client && packets.isEmpty()) wait(1000);
+
                     if (!running || currentClient != client) break;
+
                     packet = packets.removeFirst();
                 }
 
-                long writeStart = android.os.SystemClock.elapsedRealtime();
+                long writeStart = SystemClock.elapsedRealtime();
                 writePacket(output, packet.data, packet.presentationTimeUs, packet.flags);
                 StreamStats.written(writeStart - packet.queuedAtMs,
-                        android.os.SystemClock.elapsedRealtime() - writeStart);
+                        SystemClock.elapsedRealtime() - writeStart);
             }
         } catch (Exception error) {
             if (running) {
@@ -203,6 +214,7 @@ public final class H264StreamServer implements Closeable {
                     waitingForKeyFrame = true;
                     packets.clear();
                 }
+
                 notifyAll();
             }
         }
@@ -210,6 +222,7 @@ public final class H264StreamServer implements Closeable {
 
     private void takeOver(Socket client) {
         Socket previous;
+
         synchronized (this) {
             previous = currentClient;
             currentClient = client;
@@ -218,8 +231,11 @@ public final class H264StreamServer implements Closeable {
             waitingForKeyFrame = true;
             notifyAll();
         }
+
         if (previous == null) return;
+
         Log.i(TAG, "A new viewer replaced the previous one");
+
         try {
             previous.close();   // also frees its thread if it is stuck writing to a lost link
         } catch (IOException ignored) {
@@ -239,12 +255,8 @@ public final class H264StreamServer implements Closeable {
         byte[] body = "Use /h264".getBytes("UTF-8");
         DataOutputStream output = new DataOutputStream(socket.getOutputStream());
 
-        output.writeBytes(
-                "HTTP/1.1 404 Not Found\r\n"
-                        + "Content-Type: text/plain\r\n"
-                        + "Content-Length: " + body.length + "\r\n"
-                        + "Connection: close\r\n\r\n"
-        );
+        output.writeBytes("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n"
+                + "Content-Length: " + body.length + "\r\nConnection: close\r\n\r\n");
         output.write(body);
         output.flush();
     }

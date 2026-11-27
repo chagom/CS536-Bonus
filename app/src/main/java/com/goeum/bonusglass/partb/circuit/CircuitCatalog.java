@@ -9,9 +9,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.LinkedHashSet;
 
-/**
- * Single source of truth for circuits shown by the phone setup flow.
- */
+/** Single source of truth for circuits shown by the phone setup flow. */
 public final class CircuitCatalog {
     private static final TerminalRef SOURCE_5V = TerminalRef.of("source", "5v");
     private static final TerminalRef SOURCE_GND = TerminalRef.of("source", "gnd");
@@ -30,8 +28,8 @@ public final class CircuitCatalog {
     private static final CircuitDefinition LED_MVP = new CircuitDefinition(
             "led-basic-mvp",
             "Basic LED Circuit",
-            "A small circuit connecting power, a resistor, an LED, and ground. "
-                    + "Assemble it in any order.",
+            "A small circuit connecting power, a resistor, an LED, and ground. Assemble it in any "
+                    + "order.",
             "Beginner · Initial MVP",
             "5–10 min",
             Arrays.asList("Small breadboard", "1 LED", "1 resistor",
@@ -54,8 +52,8 @@ public final class CircuitCatalog {
     private static final CircuitDefinition LED_BUTTON = new CircuitDefinition(
             "led-button",
             "LED with Push Button",
-            "Press the button to light the LED: power, a push button, a resistor, an LED, "
-                    + "and ground. Assemble it in any order.",
+            "Press the button to light the LED: power, a push button, a resistor, an LED, and "
+                    + "ground. Assemble it in any order.",
             "Beginner",
             "10–15 min",
             Arrays.asList("Small breadboard", "1 red LED", "1 resistor", "1 push button (4 legs)",
@@ -78,14 +76,18 @@ public final class CircuitCatalog {
     private static final TerminalRef DINO_D12 = TerminalRef.of("dino_arduino", "d12");
     private static final TerminalRef DINO_SDA = TerminalRef.of("dino_arduino", "sda");
     private static final TerminalRef DINO_SCL = TerminalRef.of("dino_arduino", "scl");
+
     private static final TerminalRef OLED_VCC = TerminalRef.of("dino_oled", "vdd");
     private static final TerminalRef OLED_GND = TerminalRef.of("dino_oled", "gnd");
     private static final TerminalRef OLED_SDA = TerminalRef.of("dino_oled", "sda");
     private static final TerminalRef OLED_SCL = TerminalRef.of("dino_oled", "scl");
+
     private static final TerminalRef JUMP_BUTTON_GND = TerminalRef.of("jump_button", "gnd");
     private static final TerminalRef JUMP_BUTTON_SIGNAL = TerminalRef.of("jump_button", "signal");
     private static final TerminalRef CROUCH_BUTTON_GND = TerminalRef.of("crouch_button", "gnd");
-    private static final TerminalRef CROUCH_BUTTON_SIGNAL = TerminalRef.of("crouch_button", "signal");
+    private static final TerminalRef CROUCH_BUTTON_SIGNAL = TerminalRef.of("crouch_button",
+            "signal");
+
     private static final ReferenceNet DINO_POWER = net("dino_power", "5V to OLED",
             DINO_5V, OLED_VCC);
     private static final ReferenceNet DINO_GROUND = net("dino_ground", "Shared ground",
@@ -102,8 +104,8 @@ public final class CircuitCatalog {
     private static final CircuitDefinition DINO_GAME = new CircuitDefinition(
             "arduino-dino-game",
             "Arduino Dino Game",
-            "Build an OLED Dino game with separate jump and crouch buttons. "
-                    + "Connections may be assembled in any order.",
+            "Build an OLED Dino game with separate jump and crouch buttons. Connections may be "
+                    + "assembled in any order.",
             "Intermediate",
             "25–40 min",
             Arrays.asList("Arduino UNO R4 WiFi", "USB Type-C cable", "Breadboard",
@@ -143,12 +145,14 @@ public final class CircuitCatalog {
     private static final TerminalRef RADAR_D12 = TerminalRef.of("radar_arduino", "d12");
     private static final TerminalRef RADAR_A4 = TerminalRef.of("radar_arduino", "a4");
     private static final TerminalRef RADAR_A5 = TerminalRef.of("radar_arduino", "a5");
+
     private static final ReferenceNet RADAR_POWER = net("radar_power", "Shared 5V power",
             RADAR_5V, ref("ultrasonic", "vcc"), ref("radar_servo", "vcc"), ref("radar_lcd", "vcc"));
     private static final ReferenceNet RADAR_GROUND = net("radar_ground", "Shared ground",
             RADAR_GND, ref("ultrasonic", "gnd"), ref("radar_servo", "gnd"),
             ref("radar_lcd", "gnd"), ref("radar_buzzer", "negative"),
             ref("red_resistor", "b"), ref("green_resistor", "b"));
+
     private static final ReferenceNet RADAR_TRIG = net("radar_trig", "Ultrasonic Trig to pin 11",
             RADAR_D11, ref("ultrasonic", "trig"));
     private static final ReferenceNet RADAR_ECHO = net("radar_echo", "Ultrasonic Echo to pin 10",
@@ -156,18 +160,22 @@ public final class CircuitCatalog {
     private static final ReferenceNet RADAR_SERVO = net("radar_servo_signal",
             "Servo signal to pin 12",
             RADAR_D12, ref("radar_servo", "signal"));
+
     private static final ReferenceNet RADAR_LCD_SDA = net("radar_lcd_sda", "LCD SDA to A4",
             RADAR_A4, ref("radar_lcd", "sda"));
     private static final ReferenceNet RADAR_LCD_SCL = net("radar_lcd_scl", "LCD SCL to A5",
             RADAR_A5, ref("radar_lcd", "scl"));
+
     private static final ReferenceNet RADAR_BUZZER = net("radar_buzzer_signal", "Buzzer to pin 2",
             RADAR_D2, ref("radar_buzzer", "positive"));
+
     private static final ReferenceNet RADAR_RED_DRIVE = net("radar_red_drive", "Red LED to pin 3",
             RADAR_D3, ref("radar_red_led", "anode"));
     private static final ReferenceNet RADAR_RED_RETURN = net("radar_red_return",
             "Red LED through resistor",
             ref("radar_red_led", "cathode"), ref("red_resistor", "a"));
-    private static final ReferenceNet RADAR_GREEN_DRIVE = net("radar_green_drive", "Green LED to pin 4",
+    private static final ReferenceNet RADAR_GREEN_DRIVE = net("radar_green_drive",
+            "Green LED to pin 4",
             RADAR_D4, ref("radar_green_led", "anode"));
     private static final ReferenceNet RADAR_GREEN_RETURN = net("radar_green_return",
             "Green LED through resistor",
@@ -176,7 +184,8 @@ public final class CircuitCatalog {
     private static final CircuitDefinition ULTRASONIC_RADAR = new CircuitDefinition(
             "arduino-ultrasonic-radar",
             "Ultrasonic Radar",
-            "Build a scanning distance alarm with an ultrasonic sensor, servo, LCD, buzzer, and status LEDs.",
+            "Build a scanning distance alarm with an ultrasonic sensor, servo, LCD, buzzer, and "
+            + "status LEDs.",
             "Advanced",
             "45–60 min",
             Arrays.asList("Arduino UNO R4 Minima or WiFi", "USB Type-C cable", "Breadboard",
@@ -243,7 +252,9 @@ public final class CircuitCatalog {
 
     private static List<ElectricalConstraint> requiredAll(ReferenceNet... nets) {
         ElectricalConstraint[] constraints = new ElectricalConstraint[nets.length];
+
         for (int i = 0; i < nets.length; i++) constraints[i] = required(nets[i]);
+
         return Arrays.asList(constraints);
     }
 
@@ -292,9 +303,11 @@ public final class CircuitCatalog {
 
     public static CircuitDefinition find(String id) {
         if (LED_MVP.id.equals(id)) return LED_MVP;
+
         for (CircuitDefinition circuit : CIRCUITS) {
             if (circuit.id.equals(id)) return circuit;
         }
+
         return null;
     }
 }

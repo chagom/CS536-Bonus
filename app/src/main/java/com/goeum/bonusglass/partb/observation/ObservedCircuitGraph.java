@@ -10,9 +10,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Immutable snapshot of physical observations before electrical evaluation.
- */
+/** Immutable snapshot of physical observations before electrical evaluation. */
 public final class ObservedCircuitGraph {
     public final BreadboardDefinition board;
     public final Map<TerminalRef, HoleId> terminalPlacements;
@@ -26,15 +24,15 @@ public final class ObservedCircuitGraph {
                          Set<TerminalRef> unknownTerminals,
                          Set<String> unknownConstraintIds) {
         this.board = board;
-        this.terminalPlacements = Collections.unmodifiableMap(new LinkedHashMap<>(terminalPlacements));
+        this.terminalPlacements = Collections.unmodifiableMap(
+                new LinkedHashMap<>(terminalPlacements));
         this.wires = Collections.unmodifiableMap(new LinkedHashMap<>(wires));
         this.unknownTerminals = Collections.unmodifiableSet(new LinkedHashSet<>(unknownTerminals));
-        this.unknownConstraintIds = Collections.unmodifiableSet(new LinkedHashSet<>(unknownConstraintIds));
+        this.unknownConstraintIds = Collections.unmodifiableSet(
+                new LinkedHashSet<>(unknownConstraintIds));
     }
 
-    /**
-     * A confirmed physical jumper. It does not claim which logical net it belongs to.
-     */
+    /** A confirmed physical jumper. It does not claim which logical net it belongs to. */
     public static final class PhysicalWire {
         public final String id;
         public final HoleId endpointA;
@@ -46,6 +44,7 @@ public final class ObservedCircuitGraph {
                     || endpointA.equals(endpointB) || confidence < 0f || confidence > 1f) {
                 throw new IllegalArgumentException("invalid physical wire");
             }
+
             this.id = id.trim();
             this.endpointA = endpointA;
             this.endpointB = endpointB;
@@ -53,9 +52,7 @@ public final class ObservedCircuitGraph {
         }
     }
 
-    /**
-     * Mutable input; each build() makes an immutable snapshot.
-     */
+    /** Mutable input; each build() makes an immutable snapshot. */
     public static final class Builder {
         private final BreadboardDefinition board;
         private final Map<TerminalRef, HoleId> terminalPlacements = new LinkedHashMap<>();
@@ -65,6 +62,7 @@ public final class ObservedCircuitGraph {
 
         public Builder(BreadboardDefinition board) {
             if (board == null) throw new IllegalArgumentException("board required");
+
             this.board = board;
         }
 
@@ -97,7 +95,8 @@ public final class ObservedCircuitGraph {
         }
 
         public Builder addWire(String id, String endpointA, String endpointB) {
-            PhysicalWire wire = new PhysicalWire(id, requireHole(endpointA), requireHole(endpointB), 1f);
+            PhysicalWire wire = new PhysicalWire(id, requireHole(endpointA), requireHole(endpointB),
+                    1f);
             wires.put(wire.id, wire);
             return this;
         }
@@ -114,8 +113,10 @@ public final class ObservedCircuitGraph {
 
         private HoleId requireHole(String id) {
             HoleId hole = HoleId.of(id);
+
             if (!board.contains(hole))
                 throw new IllegalArgumentException("unknown board hole: " + hole);
+
             return hole;
         }
     }

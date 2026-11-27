@@ -1,11 +1,8 @@
 package com.goeum.bonusglass.agent;
 
 /**
- * Decides whether an automatic look at the board is worth a paid model call.
- *
- * The phone reads the board four times a second and a reading often wobbles by a hole, so a call
- * needs a reading that has really changed and held still, and calls keep a minimum distance.
- * Questions from the learner never pass through here; they only restart the distance.
+ * Whether an automatic look is worth a paid model call: the reading must change, hold still,
+ * and keep a minimum gap from the last call.
  */
 public final class ModelCallGate {
     public static final long MIN_GAP_MS = 20_000L;
@@ -14,8 +11,10 @@ public final class ModelCallGate {
 
     private String current;
     private long currentSinceMs;
+
     private String sent;
     private long lastCallMs = -1;
+
     private String withheldScreenTrigger;
     private boolean events = true;
 
@@ -39,17 +38,25 @@ public final class ModelCallGate {
     /** @return the trigger to send the model, or null when this look should not call it */
     public synchronized String admit(String trigger, long nowMs) {
         if (current == null || !events) return null;
-        if (HINT_LEVEL.equals(trigger)) return sendNow(trigger, nowMs);   // once per problem
-        if (sent == null) return sendNow(trigger, nowMs);                 // the first look
+
+        if (HINT_LEVEL.equals(trigger))
+            return sendNow(trigger, nowMs);   // once per problem
+
+        if (sent == null)
+            return sendNow(trigger, nowMs);                 // the first look
+
         if (trigger.startsWith("screen_")) withheldScreenTrigger = trigger;
+
         if (current.equals(sent)) {
             withheldScreenTrigger = null;
             return null;
         }
+
         if (nowMs - currentSinceMs < STABLE_MS) return null;
+
         if (lastCallMs >= 0 && nowMs - lastCallMs < MIN_GAP_MS) return null;
-        // A screen event held back earlier arrives on a later periodic look; keep its name,
-        // because the model treats a screen going dark differently from a routine look.
+
+        // A held-back screen event keeps its name on the later periodic look.
         String outgoing = ScanTriggerPolicy.PERIODIC.equals(trigger)
                 && withheldScreenTrigger != null ? withheldScreenTrigger : trigger;
         return sendNow(outgoing, nowMs);

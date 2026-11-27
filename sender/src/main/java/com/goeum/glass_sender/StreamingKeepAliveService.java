@@ -18,6 +18,7 @@ import androidx.annotation.Nullable;
 public class StreamingKeepAliveService extends Service {
     private static final String CHANNEL_ID = "streaming_keep_alive";
     private static final int NOTIFICATION_ID = 1001;
+
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
 
@@ -29,6 +30,7 @@ public class StreamingKeepAliveService extends Service {
         startForeground(NOTIFICATION_ID, buildNotification());
 
         PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
+
         if (powerManager != null) {
             wakeLock = powerManager.newWakeLock(
                     PowerManager.PARTIAL_WAKE_LOCK,
@@ -39,9 +41,12 @@ public class StreamingKeepAliveService extends Service {
         }
 
         // Wi-Fi power saving delays frames in bursts; the stream is live video.
-        WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(
+                Context.WIFI_SERVICE);
+
         if (wifi != null) {
-            wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, getPackageName() + ":streaming");
+            wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                    getPackageName() + ":streaming");
             wifiLock.setReferenceCounted(false);
             wifiLock.acquire();
         }
@@ -55,12 +60,15 @@ public class StreamingKeepAliveService extends Service {
     @Override
     public void onDestroy() {
         Log.i("StreamingKeepAlive", "Stopping foreground streaming service");
+
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
         }
+
         if (wifiLock != null && wifiLock.isHeld()) {
             wifiLock.release();
         }
+
         super.onDestroy();
     }
 
@@ -74,6 +82,7 @@ public class StreamingKeepAliveService extends Service {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
             return;
         }
+
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
                 "Camera streaming",
@@ -81,6 +90,7 @@ public class StreamingKeepAliveService extends Service {
         );
         channel.setDescription("Keeps the glasses camera stream active");
         NotificationManager manager = getSystemService(NotificationManager.class);
+
         if (manager != null) {
             manager.createNotificationChannel(channel);
         }

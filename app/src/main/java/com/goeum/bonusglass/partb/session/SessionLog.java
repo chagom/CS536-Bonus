@@ -32,13 +32,15 @@ public final class SessionLog {
 
     /** @param fields name, value, name, value, ... */
     public void event(String type, Object... fields) {
-        String line = line(System.currentTimeMillis(), (System.nanoTime() - startNs) / 1_000_000, type, fields);
+        String line = line(System.currentTimeMillis(), (System.nanoTime() - startNs) / 1_000_000,
+                type, fields);
         run(() -> {
             try {
                 if (out == null) {
                     out = new BufferedWriter(new OutputStreamWriter(
                             new FileOutputStream(file, true), StandardCharsets.UTF_8));
                 }
+
                 out.write(line);
                 out.write('\n');
                 out.flush();
@@ -55,6 +57,7 @@ public final class SessionLog {
                 if (out != null) out.close();
             } catch (IOException ignored) {
             }
+
             out = null;
         });
     }
@@ -75,12 +78,14 @@ public final class SessionLog {
         StringBuilder b = new StringBuilder("{\"t_ms\":").append(tMs)
                 .append(",\"elapsed_ms\":").append(elapsedMs).append(",\"type\":");
         quote(b, type);
+
         for (int i = 0; i + 1 < f.length; i += 2) {
             b.append(',');
             quote(b, String.valueOf(f[i]));
             b.append(':');
             value(b, f[i + 1]);
         }
+
         return b.append('}').toString();
     }
 
@@ -92,6 +97,7 @@ public final class SessionLog {
         } else if (v instanceof Map) {
             b.append('{');
             String sep = "";
+
             for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) {
                 b.append(sep);
                 quote(b, String.valueOf(e.getKey()));
@@ -99,15 +105,18 @@ public final class SessionLog {
                 value(b, e.getValue());
                 sep = ",";
             }
+
             b.append('}');
         } else if (v instanceof Iterable) {
             b.append('[');
             String sep = "";
+
             for (Object o : (Iterable<?>) v) {
                 b.append(sep);
                 value(b, o);
                 sep = ",";
             }
+
             b.append(']');
         } else {
             quote(b, v.toString());
@@ -116,12 +125,15 @@ public final class SessionLog {
 
     private static void quote(StringBuilder b, String s) {
         b.append('"');
+
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
+
             if (c == '"' || c == '\\') b.append('\\').append(c);
             else if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
             else b.append(c);
         }
+
         b.append('"');
     }
 }

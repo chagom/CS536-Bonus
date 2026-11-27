@@ -7,17 +7,14 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.view.View;
 
-/**
- * Draws in display coordinates of one eye (0..1 across the eye's half of the screen):
- * a calibration cross and the tracked board outline. Black is transparent on the
- * see-through display, so only the strokes are visible over the real board.
- */
+/** Calibration cross and board outline in one eye's display coordinates (0..1). */
 public final class AlignmentOverlayView extends View {
     private final Paint crossPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint boardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint partsPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
+
     private float[] cross;
     private float[] board;
     private float[] hint;
@@ -25,15 +22,19 @@ public final class AlignmentOverlayView extends View {
 
     public AlignmentOverlayView(Context context) {
         super(context);
+
         crossPaint.setColor(Color.rgb(255, 214, 10));
         crossPaint.setStyle(Paint.Style.STROKE);
         crossPaint.setStrokeWidth(4f);
+
         boardPaint.setColor(Color.rgb(48, 230, 140));
         boardPaint.setStyle(Paint.Style.STROKE);
         boardPaint.setStrokeWidth(5f);
+
         hintPaint.setColor(Color.rgb(255, 214, 10));
         hintPaint.setStyle(Paint.Style.STROKE);
         hintPaint.setStrokeWidth(7f);
+
         partsPaint.setColor(Color.WHITE);
         partsPaint.setTextAlign(Paint.Align.RIGHT);
     }
@@ -62,30 +63,41 @@ public final class AlignmentOverlayView extends View {
         invalidate();
     }
 
-    @Override protected void onDraw(Canvas canvas) {
+    @Override
+    protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         float w = getWidth(), h = getHeight();
+
         if (board != null) {
             path.reset();
             path.moveTo(board[0] * w, board[1] * h);
+
             for (int i = 1; i < 4; i++) path.lineTo(board[i * 2] * w, board[i * 2 + 1] * h);
+
             path.close();
             canvas.drawPath(path, boardPaint);
         }
+
         if (hint != null) {
             path.reset();
             path.moveTo(hint[0] * w, hint[1] * h);
+
             for (int i = 1; i < 4; i++) path.lineTo(hint[i * 2] * w, hint[i * 2 + 1] * h);
+
             path.close();
             canvas.drawPath(path, hintPaint);
         }
+
         if (parts != null) {
             float size = h * .05f;
             partsPaint.setTextSize(size);
+
             for (int i = 0; i < parts.length; i++) {
-                canvas.drawText(parts[i], w * .97f, h * .06f + size * 1.2f * (i + 0.8f), partsPaint);
+                canvas.drawText(parts[i], w * .97f, h * .06f + size * 1.2f * (i + 0.8f),
+                        partsPaint);
             }
         }
+
         if (cross != null) {
             float x = cross[0] * w, y = cross[1] * h, arm = Math.min(w, h) * .06f;
             canvas.drawLine(x - arm, y, x + arm, y, crossPaint);

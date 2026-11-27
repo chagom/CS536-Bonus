@@ -10,6 +10,8 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
+import android.os.Build;
+
 public final class H264Decoder implements Closeable {
     private static final String TAG = "H264Decoder";
     private static final String MIME_TYPE = MediaFormat.MIMETYPE_VIDEO_AVC;
@@ -30,7 +32,7 @@ public final class H264Decoder implements Closeable {
 
         format.setInteger(MediaFormat.KEY_PRIORITY, 0);
 
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
+        if (Build.VERSION.SDK_INT >= 30) {
             try {
                 MediaCodecInfo.CodecCapabilities capabilities =
                         decoder.getCodecInfo().getCapabilitiesForType(MIME_TYPE);

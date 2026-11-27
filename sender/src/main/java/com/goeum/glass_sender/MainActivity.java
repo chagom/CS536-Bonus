@@ -16,6 +16,7 @@ import android.view.WindowManager;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.stream.Stream;
@@ -36,6 +37,25 @@ import android.media.MediaCodecList;
 import android.media.MediaCodec;
 
 import android.view.Surface;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends AppCompatActivity implements SurfaceHolder.Callback {
     private boolean resumed;
@@ -45,6 +65,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private SurfaceView preview;
     private StreamServer server;
     private long lastFrame, frameCount;
+
     private H264Encoder h264encoder;
     private H264StreamServer h264server;
 
@@ -53,17 +74,23 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private ImageView leftEye;
     private ImageView rightEye;
+
     private AgentAvatarView leftAgent;
     private AgentAvatarView rightAgent;
+
     private AlignmentOverlayView leftAlignment;
     private AlignmentOverlayView rightAlignment;
+
     private static final String DISPLAY_PREFS = "display_mode";
+
     private AgentGuidanceServer agentGuidanceServer;
+
     private final GlassesMic glassesMic = new GlassesMic();
-    private final java.util.concurrent.BlockingQueue<byte[]> tapAnswers =
-            new java.util.concurrent.ArrayBlockingQueue<>(1);
-    private final java.util.concurrent.atomic.AtomicBoolean micBusy =
-            new java.util.concurrent.atomic.AtomicBoolean();
+    private final BlockingQueue<byte[]> tapAnswers =
+            new ArrayBlockingQueue<>(1);
+    private final AtomicBoolean micBusy =
+            new AtomicBoolean();
+
     private long touchDownMs;
     private float touchDownX, touchDownY;
 
@@ -86,7 +113,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private static final X3PipelineMode X3_MODE =
             X3PipelineMode.CAMERA2_H264;
-//            X3PipelineMode.CAMERA1_H264;
+
+    //            X3PipelineMode.CAMERA1_H264;
 //            X3PipelineMode.CAMERA1_JPEG;
     private void configureDevice() {
         if (isX3Pro()) {
@@ -97,6 +125,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
             previewJpegQuality = 85;
             previewFrameInterval = 2;
+
 //            previewFrameInterval = Integer.MAX_VALUE;
             videoRotation = 90;
         } else {
@@ -111,9 +140,11 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         }
     }
 
-    @Override protected void onCreate(Bundle savedInstanceState) {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+
 //        logAvcEncoders();
         configureDevice();
 
@@ -124,24 +155,29 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         status = findViewById(R.id.status);
         preview = findViewById(R.id.preview);
 
-        if (isX3Pro()) { setupX3StereoPreview(); }
+        if (isX3Pro()) {setupX3StereoPreview();}
 
         if (isX3Pro()) {
             try {
                 agentGuidanceServer = new AgentGuidanceServer(command -> runOnUiThread(() -> {
                     if (leftAgent != null) leftAgent.showAgent(command.level, command.message);
+
                     if (rightAgent != null) rightAgent.showAgent(command.level, command.message);
                 }));
                 agentGuidanceServer.setSnapshotProvider(this::takeX3Snapshot);
                 agentGuidanceServer.setCameraControl(this::configureX3Camera);
                 agentGuidanceServer.setDisplayControl(this::handleDisplayCommand);
                 agentGuidanceServer.setAudioControl(new AgentGuidanceServer.AudioControl() {
-                    @Override public byte[] listenNow() {
+                    @Override
+                    public byte[] listenNow() {
                         return recordWithNote(3000, 800, 8000);
                     }
-                    @Override public byte[] awaitTapAnswer(long timeoutMs) {
+
+                    @Override
+                    public byte[] awaitTapAnswer(long timeoutMs) {
                         try {
-                            return tapAnswers.poll(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            return tapAnswers.poll(timeoutMs,
+                                    TimeUnit.MILLISECONDS);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             return null;
@@ -158,7 +194,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         applyWifiDirect(getIntent());
     }
 
-    @Override protected void onNewIntent(Intent intent) {
+    @Override
+    protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         applyWifiDirect(intent);
     }
@@ -168,22 +205,27 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         if (intent.getBooleanExtra("p2p_off", false)) {
             WifiDirectGroup.stop(this);
         } else if (intent.hasExtra("p2p_pass")) {
-            WifiDirectGroup.start(this, intent.getStringExtra("p2p_name"), intent.getStringExtra("p2p_pass"),
+            WifiDirectGroup.start(this, intent.getStringExtra("p2p_name"),
+                    intent.getStringExtra("p2p_pass"),
                     intent.getIntExtra("p2p_band", 2));
         }
     }
 
-    @Override protected void onPause() {
+    @Override
+    protected void onPause() {
         resumed = false;
+
         if (keepsX3StreamAlive()) {
             Log.i("GlassSender", "Activity paused; keeping X3 stream active");
         } else {
             stopCamera();
         }
+
         super.onPause();
     }
 
-    @Override public void onResume() {
+    @Override
+    public void onResume() {
         super.onResume();
         resumed = true;
         startCamera();
@@ -255,8 +297,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         leftEye = new ImageView(this);
         rightEye = new ImageView(this);
 
-//        leftEye.setBackgroundColor(android.graphics.Color.RED);
-//        rightEye.setBackgroundColor(android.graphics.Color.BLUE);
+//        leftEye.setBackgroundColor(Color.RED);
+//        rightEye.setBackgroundColor(Color.BLUE);
 
         leftEye.setScaleType(ImageView.ScaleType.CENTER_CROP);
         rightEye.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -270,6 +312,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
         FrameLayout leftContainer = new FrameLayout(this);
         FrameLayout rightContainer = new FrameLayout(this);
+
         leftAgent = new AgentAvatarView(this);
         rightAgent = new AgentAvatarView(this);
         leftContainer.addView(leftEye, new FrameLayout.LayoutParams(
@@ -280,14 +323,17 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         rightContainer.addView(rightAgent, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         leftAlignment = new AlignmentOverlayView(this);
         rightAlignment = new AlignmentOverlayView(this);
         leftContainer.addView(leftAlignment, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         rightContainer.addView(rightAlignment, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         applyDisplayMode(getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
                 .getString("mode", "overlay"));
+
         eyeRow.addView(leftContainer, eyeParams);
         eyeRow.addView(rightContainer,
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
@@ -315,40 +361,40 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private byte[] rotateJpeg90(byte[] jpeg) throws IOException {
         Bitmap source = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
-        if (source == null) { throw new IOException("JPEG decode failed"); }
+
+        if (source == null) {throw new IOException("JPEG decode failed");}
 
         Matrix matrix = new Matrix();
         matrix.postRotate(90);
 
-        Bitmap rotated = Bitmap.createBitmap(source, 0, 0, source.getWidth(), source.getHeight(), matrix, true);
+        Bitmap rotated = Bitmap.createBitmap(source, 0, 0, source.getWidth(), source.getHeight(),
+                matrix, true);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         boolean success = rotated.compress(Bitmap.CompressFormat.JPEG, 70, output);
 
-        if (rotated != source) { rotated.recycle(); }
+        if (rotated != source) {rotated.recycle();}
+
         source.recycle();
-        if (!success) { throw new IOException("JPEG rotation failed"); }
+
+        if (!success) {throw new IOException("JPEG rotation failed");}
 
         return output.toByteArray();
     }
 
     private static final String CAMERA_PREFS = "camera_view";
 
-    /**
-     * Commands from the phone, on a server thread:
-     *  /display?mode=overlay|video   overlay hides the camera picture (see-through view)
-     *  /calib?eye=left|right|both&x=&y=   shows a calibration cross; /calib?hide=1 hides it
-     *  /overlay?left=8 floats&right=8 floats   board outline per eye; /overlay?clear=1
-     *      optional &hintLeft=8 floats&hintRight=8 floats   the assistant's yellow hint box
-     *  /parts?list=lines joined by newlines   detected parts in a corner; empty hides it
-     * Coordinates are 0..1 within each eye's half of the display.
-     */
-    private String handleDisplayCommand(String path, java.util.Map<String, String> query) {
+    /** Commands from the phone: /display, /calib, /overlay, /parts (0..1 per eye). */
+    private String handleDisplayCommand(String path, Map<String, String> query) {
         try {
             switch (path) {
                 case "/display": {
                     String mode = query.getOrDefault("mode", "overlay");
-                    if (!mode.equals("overlay") && !mode.equals("video")) return "mode must be overlay or video";
-                    getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE).edit().putString("mode", mode).apply();
+
+                    if (!mode.equals("overlay") && !mode.equals("video"))
+                        return "mode must be overlay or video";
+
+                    getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE).edit().putString("mode",
+                            mode).apply();
                     runOnUiThread(() -> applyDisplayMode(mode));
                     return "display " + mode;
                 }
@@ -357,20 +403,32 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                         runOnUiThread(() -> showCross(null, null));
                         return "cross hidden";
                     }
+
                     String eye = query.getOrDefault("eye", "left");
-                    float[] point = {Float.parseFloat(query.get("x")), Float.parseFloat(query.get("y"))};
+                    float[] point = {Float.parseFloat(query.get("x")),
+                            Float.parseFloat(query.get("y"))};
                     runOnUiThread(() -> showCross(eye, point));
                     return "cross " + eye + " " + point[0] + "," + point[1];
                 }
                 case "/overlay": {
                     float[] left = query.containsKey("clear") ? null : floats(query.get("left"));
                     float[] right = query.containsKey("clear") ? null : floats(query.get("right"));
+
                     // Optional yellow hint box per eye; absent means none.
-                    float[] hintLeft = query.containsKey("clear") ? null : floats(query.get("hintLeft"));
-                    float[] hintRight = query.containsKey("clear") ? null : floats(query.get("hintRight"));
+                    float[] hintLeft =
+                            query.containsKey("clear") ? null : floats(query.get("hintLeft"));
+                    float[] hintRight =
+                            query.containsKey("clear") ? null : floats(query.get("hintRight"));
                     runOnUiThread(() -> {
-                        if (leftAlignment != null) { leftAlignment.setBoard(left); leftAlignment.setHint(hintLeft); }
-                        if (rightAlignment != null) { rightAlignment.setBoard(right); rightAlignment.setHint(hintRight); }
+                        if (leftAlignment != null) {
+                            leftAlignment.setBoard(left);
+                            leftAlignment.setHint(hintLeft);
+                        }
+
+                        if (rightAlignment != null) {
+                            rightAlignment.setBoard(right);
+                            rightAlignment.setHint(hintRight);
+                        }
                     });
                     return "ok";
                 }
@@ -379,6 +437,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                     String[] lines = list.isEmpty() ? null : list.split("\n");
                     runOnUiThread(() -> {
                         if (leftAlignment != null) leftAlignment.setParts(lines);
+
                         if (rightAlignment != null) rightAlignment.setParts(lines);
                     });
                     return "ok";
@@ -393,31 +452,36 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private static float[] floats(String csv) {
         if (csv == null || csv.isEmpty()) return null;
+
         String[] parts = csv.split(",");
         float[] values = new float[parts.length];
+
         for (int i = 0; i < parts.length; i++) values[i] = Float.parseFloat(parts[i]);
+
         return values;
     }
 
     private void applyDisplayMode(String mode) {
         int visibility = "video".equals(mode) ? View.VISIBLE : View.INVISIBLE;
+
         if (leftEye != null) leftEye.setVisibility(visibility);
+
         if (rightEye != null) rightEye.setVisibility(visibility);
     }
 
     private void showCross(String eye, float[] point) {
-        if (leftAlignment != null) leftAlignment.setCross("left".equals(eye) || "both".equals(eye) ? point : null);
-        if (rightAlignment != null) rightAlignment.setCross("right".equals(eye) || "both".equals(eye) ? point : null);
+        if (leftAlignment != null)
+            leftAlignment.setCross("left".equals(eye) || "both".equals(eye) ? point : null);
+
+        if (rightAlignment != null)
+            rightAlignment.setCross("right".equals(eye) || "both".equals(eye) ? point : null);
     }
 
-    /**
-     * Updates the digital zoom from GET /camera?zoom=2&down=0.5&right=0. down/right move the
-     * zoomed window within the wearer's view (-1..1 of the available travel). Saved on the
-     * glasses so the setting survives restarts. Called on a server thread.
-     */
-    private String configureX3Camera(java.util.Map<String, String> query) {
-        android.content.SharedPreferences prefs = getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE);
-        android.content.SharedPreferences.Editor editor = prefs.edit();
+    /** GET /camera?zoom=2&down=0.5&right=0 sets the digital zoom; saved on the glasses. */
+    private String configureX3Camera(Map<String, String> query) {
+        SharedPreferences prefs = getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE);
+        SharedPreferences.Editor editor = prefs.edit();
+
         try {
             for (String key : new String[]{"zoom", "down", "right"}) {
                 if (query.containsKey(key)) editor.putFloat(key, Float.parseFloat(query.get(key)));
@@ -425,23 +489,28 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         } catch (NumberFormatException error) {
             return "Numbers only: zoom (>=1), down and right (-1..1)";
         }
+
         editor.apply();
         applyCameraView();
-        return String.format(java.util.Locale.US, "zoom=%.2f down=%.2f right=%.2f",
-                prefs.getFloat("zoom", 1f), prefs.getFloat("down", 0f), prefs.getFloat("right", 0f));
+        return String.format(Locale.US, "zoom=%.2f down=%.2f right=%.2f",
+                prefs.getFloat("zoom", 1f), prefs.getFloat("down", 0f),
+                prefs.getFloat("right", 0f));
     }
 
     private void applyCameraView() {
         Camera2H264Pipeline pipeline = x3Pipeline;
+
         if (pipeline == null) return;
-        android.content.SharedPreferences prefs = getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE);
+
+        SharedPreferences prefs = getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE);
         float zoom = Math.max(1f, prefs.getFloat("zoom", 1f));
         float down = Math.max(-1f, Math.min(1f, prefs.getFloat("down", 0f)));
         float right = Math.max(-1f, Math.min(1f, prefs.getFloat("right", 0f)));
         float travel = (1f - 1f / zoom) / 2f;
-        // The sensor is mounted rotated: with a 90 degree video rotation the wearer's "down"
-        // runs along sensor +x and the wearer's "right" along sensor -y.
+
+        // The sensor is rotated: "down" is sensor +x, "right" is sensor -y.
         float centerX, centerY;
+
         if (videoRotation == 90) {
             centerX = .5f + down * travel;
             centerY = .5f - right * travel;
@@ -449,18 +518,22 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             centerX = .5f + right * travel;
             centerY = .5f + down * travel;
         }
+
         pipeline.setCrop(zoom, centerX, centerY);
     }
 
     /** Called on a server thread; blocks until the camera delivers a full-resolution still. */
     private byte[] takeX3Snapshot(long timeoutMs) {
         Camera2H264Pipeline pipeline = x3Pipeline;
+
         if (pipeline == null) return null;
-        java.util.concurrent.CompletableFuture<byte[]> still =
-                new java.util.concurrent.CompletableFuture<>();
+
+        CompletableFuture<byte[]> still =
+                new CompletableFuture<>();
         pipeline.captureStill(still::complete);
+
         try {
-            return still.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return still.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (Exception error) {
             Log.w("GlassSender", "Snapshot timed out", error);
             return null;
@@ -509,7 +582,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                                 runOnUiThread(() -> report(
                                         "CAMERA2 H.264 LIVE | " + streamWidth + "x" + streamHeight
                                                 + " | frame " + frameCount
-                                                + "\nH.264 port " + H264StreamServer.PORT + " | /h264"
+                                                + "\nH.264 port " + H264StreamServer.PORT +
+                                                " | /h264"
                                 ));
                             }
                         }
@@ -555,6 +629,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private void startCamera() {
         boolean canStartWhilePaused = keepsX3StreamAlive();
+
         if ((!resumed && !canStartWhilePaused) || !preview.getHolder().getSurface().isValid()) {
             return;
         }
@@ -577,6 +652,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         try {
             camera = Camera.open(0);
             Camera.Parameters p = camera.getParameters();
+
             for (int[] range : p.getSupportedPreviewFpsRange()) {
                 Log.i("GlassSender", "Camera FPS range: " + range[0] + "-" + range[1]);
             }
@@ -601,7 +677,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             p.setPreviewSize(streamWidth, streamHeight);
             p.setPreviewFormat(ImageFormat.NV21);
 
-            java.util.List<String> antibandingModes = p.getSupportedAntibanding();
+            List<String> antibandingModes = p.getSupportedAntibanding();
 
             if (antibandingModes != null
                     && antibandingModes.contains(Camera.Parameters.ANTIBANDING_60HZ)) {
@@ -612,6 +688,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             }
 
             camera.setParameters(p);
+
             if (videoRotation != 0) {
                 try {
                     camera.setDisplayOrientation(videoRotation);
@@ -619,6 +696,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                     Log.w("GlassSender", "Display orientation unsupported", error);
                 }
             }
+
             camera.setPreviewDisplay(preview.getHolder());
 
             final boolean useCamera1H264 =
@@ -640,6 +718,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                         streamBitrate,
                         (packet, presentationTimeUs, flags) -> {
                             H264StreamServer activeServer = h264server;
+
                             if (activeServer != null) {
                                 activeServer.publish(packet, presentationTimeUs, flags);
                             }
@@ -681,8 +760,10 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                             ByteArrayOutputStream previewOutput =
                                     new ByteArrayOutputStream();
 
-                            boolean compressed = new YuvImage(data, ImageFormat.NV21, streamWidth, streamHeight, null)
-                                    .compressToJpeg(new Rect(0, 0, streamWidth, streamHeight), previewJpegQuality, previewOutput);
+                            boolean compressed = new YuvImage(data, ImageFormat.NV21, streamWidth,
+                                    streamHeight, null)
+                                    .compressToJpeg(new Rect(0, 0, streamWidth, streamHeight),
+                                            previewJpegQuality, previewOutput);
 
                             if (!compressed) {
                                 throw new IOException(
@@ -692,7 +773,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
                             byte[] previewJpeg = previewOutput.toByteArray();
                             Bitmap sourceBitmap = BitmapFactory.decodeByteArray(
-                                            previewJpeg, 0, previewJpeg.length);
+                                    previewJpeg, 0, previewJpeg.length);
 
                             if (sourceBitmap == null) {
                                 throw new IOException(
@@ -704,7 +785,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                             matrix.postRotate(videoRotation);
 
                             Bitmap displayFrame = Bitmap.createBitmap(sourceBitmap, 0, 0,
-                                    sourceBitmap.getWidth(), sourceBitmap.getHeight(), matrix, true);
+                                    sourceBitmap.getWidth(), sourceBitmap.getHeight(), matrix,
+                                    true);
 
                             if (displayFrame != sourceBitmap) {
                                 sourceBitmap.recycle();
@@ -732,6 +814,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                         byte[] jpeg = output.toByteArray();
 
                         StreamServer activeServer = server;
+
                         if (activeServer != null) {
                             activeServer.publish(jpeg);
                         }
@@ -748,7 +831,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                             matrix.postRotate(videoRotation);
 
                             Bitmap displayFrame = Bitmap.createBitmap(sourceBitmap, 0, 0,
-                                    sourceBitmap.getWidth(), sourceBitmap.getHeight(), matrix, true);
+                                    sourceBitmap.getWidth(), sourceBitmap.getHeight(), matrix,
+                                    true);
 
                             if (displayFrame != sourceBitmap) {
                                 sourceBitmap.recycle();
@@ -770,10 +854,12 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
                     if (frameCount == 1 || frameCount % 30 == 0) {
                         if (useCamera1H264) {
-                            report("H.264 CAMERA LIVE | " + streamWidth + "x" + streamHeight + " | frame " + frameCount
+                            report("H.264 CAMERA LIVE | " + streamWidth + "x" + streamHeight +
+                                    " | frame " + frameCount
                                     + "\nH.264 port " + H264StreamServer.PORT + " | /h264");
                         } else {
-                            report("JPEG CAMERA LIVE | " + streamWidth + "x" + streamHeight + " | frame " + frameCount
+                            report("JPEG CAMERA LIVE | " + streamWidth + "x" + streamHeight +
+                                    " | frame " + frameCount
                                     + "\nHTTP port " + StreamServer.STREAM_PORT + " | /frames");
                         }
                     }
@@ -808,6 +894,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                 camera.stopPreview();
             } catch (Exception ignored) {
             }
+
             camera.release();
             camera = null;
         }
@@ -826,53 +913,67 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             server.close();
             server = null;
         }
+
         stopStreamingKeepAlive();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     // Tap to talk. The X3 touchpad's events are unknown yet, so keys and short touches both count.
-    @Override public boolean onKeyUp(int keyCode, android.view.KeyEvent event) {
-        Log.i("GlassInput", "key up " + android.view.KeyEvent.keyCodeToString(keyCode)
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        Log.i("GlassInput", "key up " + KeyEvent.keyCodeToString(keyCode)
                 + " source " + event.getSource());
-        if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER
-                || keyCode == android.view.KeyEvent.KEYCODE_ENTER
-                || keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
-                || keyCode == android.view.KeyEvent.KEYCODE_BUTTON_A) {
+
+        if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
+                || keyCode == KeyEvent.KEYCODE_ENTER
+                || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+                || keyCode == KeyEvent.KEYCODE_BUTTON_A) {
             onTapToTalk();
             return true;
         }
+
         return super.onKeyUp(keyCode, event);
     }
 
-    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
         noteTouch(event);
         return super.dispatchTouchEvent(event);
     }
 
-    @Override public boolean dispatchGenericMotionEvent(android.view.MotionEvent event) {
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
         noteTouch(event);
         return super.dispatchGenericMotionEvent(event);
     }
 
-    private void noteTouch(android.view.MotionEvent event) {
+    private void noteTouch(MotionEvent event) {
         int action = event.getActionMasked();
-        if (action == android.view.MotionEvent.ACTION_DOWN) {
+
+        if (action == MotionEvent.ACTION_DOWN) {
             touchDownMs = event.getEventTime();
             touchDownX = event.getX();
             touchDownY = event.getY();
-        } else if (action == android.view.MotionEvent.ACTION_UP) {
+        } else if (action == MotionEvent.ACTION_UP) {
             long held = event.getEventTime() - touchDownMs;
             float moved = Math.abs(event.getX() - touchDownX) + Math.abs(event.getY() - touchDownY);
-            Log.i("GlassInput", "touch source " + event.getSource() + " held " + held + " ms moved " + moved);
-            if (held < 350 && moved < 40) onTapToTalk();   // a tap, not a swipe
+
+            Log.i("GlassInput",
+                    "touch source " + event.getSource() + " held " + held + " ms moved " + moved);
+
+            if (held < 350 && moved < 40)
+                onTapToTalk();   // a tap, not a swipe
         }
     }
 
     private void onTapToTalk() {
         if (micBusy.get()) return;
+
         new Thread(() -> {
             byte[] wav = recordWithNote(4000, 900, 10000);
+
             if (wav == null) return;
+
             tapAnswers.clear();
             tapAnswers.offer(wav);
         }, "tap-to-talk").start();
@@ -880,18 +981,23 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private byte[] recordWithNote(long onsetMs, long endSilenceMs, long maxSpeechMs) {
         if (!micBusy.compareAndSet(false, true)) return null;
+
         try {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+                    PackageManager.PERMISSION_GRANTED) {
                 Log.w("GlassesMic", "no mic permission");
                 return null;
             }
+
             setMicNote("Listening…");
             byte[] wav = glassesMic.recordAnswer(onsetMs, endSilenceMs, maxSpeechMs);
             setMicNote(wav == null ? null : "Got it…");
+
             if (wav != null) {
-                new android.os.Handler(android.os.Looper.getMainLooper())
+                new Handler(Looper.getMainLooper())
                         .postDelayed(() -> setMicNote(null), 4000);
             }
+
             return wav;
         } finally {
             micBusy.set(false);
@@ -901,22 +1007,27 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private void setMicNote(String note) {
         runOnUiThread(() -> {
             if (leftAgent != null) leftAgent.setMicNote(note);
+
             if (rightAgent != null) rightAgent.setMicNote(note);
         });
     }
 
-    @Override protected void onDestroy() {
+    @Override
+    protected void onDestroy() {
         stopCamera();
+
         if (agentGuidanceServer != null) {
             agentGuidanceServer.close();
             agentGuidanceServer = null;
         }
+
         super.onDestroy();
     }
 
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera();
         } else {
@@ -924,20 +1035,24 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
         }
     }
 
-    /** The address to type into the phone app; the glasses' Wi-Fi address can change per network. */
+    /** The address to type into the phone app; it changes per network. */
     private static String wifiStreamUrl() {
         try {
-            for (java.net.NetworkInterface network : java.util.Collections.list(
-                    java.net.NetworkInterface.getNetworkInterfaces())) {
+            for (NetworkInterface network : Collections.list(
+                    NetworkInterface.getNetworkInterfaces())) {
                 if (!network.isUp() || !network.getName().startsWith("wlan")) continue;
-                for (java.net.InetAddress address : java.util.Collections.list(network.getInetAddresses())) {
-                    if (address instanceof java.net.Inet4Address) {
-                        return "http://" + address.getHostAddress() + ":" + H264StreamServer.PORT + "/h264";
+
+                for (InetAddress address : Collections.list(
+                        network.getInetAddresses())) {
+                    if (address instanceof Inet4Address) {
+                        return "http://" + address.getHostAddress() + ":" + H264StreamServer.PORT +
+                                "/h264";
                     }
                 }
             }
         } catch (Exception ignored) {
         }
+
         return "No Wi-Fi address";
     }
 
@@ -969,6 +1084,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
     private void startStreamingKeepAlive() {
         Intent serviceIntent = new Intent(this, StreamingKeepAliveService.class);
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             startForegroundService(serviceIntent);
         } else {

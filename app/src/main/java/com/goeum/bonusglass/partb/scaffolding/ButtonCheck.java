@@ -1,8 +1,6 @@
 package com.goeum.bonusglass.partb.scaffolding;
 
-/**
- * Asks for each button in turn (one at a time reveals swapped wires) and checks the pin the Arduino felt.
- */
+/** Asks for each button in turn and checks the pin the Arduino felt. */
 public final class ButtonCheck {
     public static final String JUMP_PROMPT = "Press the jump button.";
     public static final String CROUCH_PROMPT = "Now press the crouch button.";
@@ -18,39 +16,39 @@ public final class ButtonCheck {
         wrongPin = false;
     }
 
-    /**
-     * @return the first request to speak
-     */
+    /** @return the first request to speak */
     public synchronized String start() {
         step = Step.JUMP;
         wrongPin = false;
         return JUMP_PROMPT;
     }
 
-    /**
-     * @return the next line to speak, or null when this press did not move the check on
-     */
+    /** @return the next line to speak, or null */
     public synchronized String onPress(String pin) {
         if (step != Step.JUMP && step != Step.CROUCH) return null;
+
         String expected = step == Step.JUMP ? "pin2" : "pin12";
+
         if (!expected.equals(pin)) {
             wrongPin = true;
             return null;
         }
+
         wrongPin = false;
+
         if (step == Step.JUMP) {
             step = Step.CROUCH;
             return CROUCH_PROMPT;
         }
+
         step = Step.DONE;
         return DONE_LINE;
     }
 
-    /**
-     * @return a stable problem name for {@link HintLadder}, or null when nothing is wrong
-     */
+    /** @return a problem name for HintLadder, or null */
     public synchronized String problem() {
         if (step != Step.JUMP && step != Step.CROUCH) return null;
+
         // Not having pressed yet is not a problem: the learner may still be wiring.
         return wrongPin ? "button wires swapped, " + (step == Step.JUMP ? "jump" : "crouch") : null;
     }

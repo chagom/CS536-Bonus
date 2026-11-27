@@ -36,17 +36,17 @@ public final class CircuitEvaluation {
         return Collections.unmodifiableList(new ArrayList<>(source));
     }
 
-    /**
-     * An observed conductive component that merges incompatible reference nets.
-     */
+    /** An observed conductive component that merges incompatible reference nets. */
     public static final class IncorrectConnection {
         public final Set<TerminalRef> terminals;
         public final Set<String> referenceNetIds;
         public final String reason;
 
-        IncorrectConnection(Set<TerminalRef> terminals, Set<String> referenceNetIds, String reason) {
+        IncorrectConnection(Set<TerminalRef> terminals, Set<String> referenceNetIds,
+                            String reason) {
             this.terminals = Collections.unmodifiableSet(new LinkedHashSet<>(terminals));
-            this.referenceNetIds = Collections.unmodifiableSet(new LinkedHashSet<>(referenceNetIds));
+            this.referenceNetIds = Collections.unmodifiableSet(
+                    new LinkedHashSet<>(referenceNetIds));
             this.reason = reason;
         }
     }

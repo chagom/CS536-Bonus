@@ -10,6 +10,10 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 
+import android.os.Build;
+
+import java.util.Locale;
+
 public final class SurfaceH264Encoder implements Closeable {
     public interface Listener {
         void onH264Packet(byte[] data, long presentationTimeUs, int flags);
@@ -28,22 +32,25 @@ public final class SurfaceH264Encoder implements Closeable {
     private long outputFrameCount;
     private long outputWindowStarted;
 
-    public SurfaceH264Encoder(int width, int height, int frameRate, int bitRate, Listener listener) throws IOException {
+    public SurfaceH264Encoder(int width, int height, int frameRate, int bitRate,
+                              Listener listener) throws IOException {
         this.listener = listener;
 
         MediaFormat format = MediaFormat.createVideoFormat(MIME_TYPE, width, height);
-        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
         format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate);
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 0);
-        format.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+        format.setInteger(MediaFormat.KEY_BITRATE_MODE,
+                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
         format.setInteger(MediaFormat.KEY_PRIORITY, 0);
 
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= 26) {
             format.setInteger(MediaFormat.KEY_LATENCY, 0);
         }
 
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 29) {
             format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
         }
 
@@ -56,12 +63,13 @@ public final class SurfaceH264Encoder implements Closeable {
             createdEncoder = MediaCodec.createEncoderByType(MIME_TYPE);
         }
 
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
+        if (Build.VERSION.SDK_INT >= 30) {
             try {
                 MediaCodecInfo.CodecCapabilities capabilities =
                         createdEncoder.getCodecInfo().getCapabilitiesForType(MIME_TYPE);
 
-                if (capabilities.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
+                if (capabilities.isFeatureSupported(
+                        MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
                     format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
                 }
             } catch (Exception error) {
@@ -125,7 +133,8 @@ public final class SurfaceH264Encoder implements Closeable {
                     outputBuffer.get(packet);
 
                     if (listener != null) {
-                        listener.onH264Packet(packet, bufferInfo.presentationTimeUs, bufferInfo.flags);
+                        listener.onH264Packet(packet, bufferInfo.presentationTimeUs,
+                                bufferInfo.flags);
                     }
 
                     if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
@@ -135,10 +144,11 @@ public final class SurfaceH264Encoder implements Closeable {
                         if (outputFrameCount % 30 == 0) {
                             long now = System.nanoTime();
                             double fps = 30 * 1_000_000_000.0 / (now - outputWindowStarted);
+
                             outputWindowStarted = now;
 
                             Log.i(TAG, String.format(
-                                    java.util.Locale.US,
+                                    Locale.US,
                                     "Encoded output FPS: %.1f",
                                     fps
                             ));
@@ -151,6 +161,7 @@ public final class SurfaceH264Encoder implements Closeable {
                 if (running) {
                     Log.e(TAG, "Output drain failed", error);
                 }
+
                 break;
             }
         }
@@ -175,6 +186,7 @@ public final class SurfaceH264Encoder implements Closeable {
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
             }
+
             outputThread = null;
         }
 

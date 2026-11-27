@@ -1,5 +1,7 @@
 package com.goeum.bonusglass.agent;
 
+import java.util.Locale;
+
 /** What the phone saw at one moment, packaged for the assembly agent. */
 public final class BoardSnapshot {
     public final String trigger;
@@ -7,9 +9,11 @@ public final class BoardSnapshot {
     public final float trackingConfidence;
     public final boolean emptyBoardCaptured;
     public final String wireSummary;
+
     /** Perspective-corrected board when tracked, otherwise the scaled camera frame. */
     public final byte[] jpeg;
     public final boolean jpegIsRectified;
+
     /** "video frame" or "high-resolution still". */
     public final String imageSource;
 
@@ -60,20 +64,26 @@ public final class BoardSnapshot {
         StringBuilder text = new StringBuilder();
         text.append("trigger: ").append(trigger).append('\n');
         text.append("board tracked: ").append(boardTracked);
+
         if (boardTracked) {
-            text.append(String.format(java.util.Locale.US, " (confidence %.2f)", trackingConfidence));
+            text.append(
+                    String.format(Locale.US, " (confidence %.2f)", trackingConfidence));
         }
+
         text.append('\n');
         text.append("empty-board baseline captured: ").append(emptyBoardCaptured).append('\n');
         text.append("parts detected by the app: ").append(wireSummary).append('\n');
+
         if (jpeg == null) {
             text.append("image: none available");
         } else if (jpegIsRectified) {
             text.append("image: the breadboard, perspective-corrected so it fills the image (")
                     .append(imageSource).append(')');
         } else {
-            text.append("image: the full camera view (the board is not tracked, so it is not corrected)");
+            text.append("image: the full camera view (the board is not tracked, "
+                    + "so it is not corrected)");
         }
+
         return text.toString();
     }
 }

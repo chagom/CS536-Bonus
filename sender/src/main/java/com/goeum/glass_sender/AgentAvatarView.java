@@ -22,8 +22,9 @@ public final class AgentAvatarView extends View {
         invalidate();
     }
 
-    public AgentAvatarView(Context context) { super(context); }
-    public AgentAvatarView(Context context, AttributeSet attrs) { super(context, attrs); }
+    public AgentAvatarView(Context context) {super(context);}
+
+    public AgentAvatarView(Context context, AttributeSet attrs) {super(context, attrs);}
 
     public void showAgent(int level, String message) {
         this.level = Math.max(0, Math.min(4, level));
@@ -32,14 +33,17 @@ public final class AgentAvatarView extends View {
         invalidate();
     }
 
-    @Override protected void onDraw(Canvas canvas) {
+    @Override
+    protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+
         float w = getWidth(), h = getHeight();
         long elapsed = SystemClock.elapsedRealtime() - stateStartedMs;
         float pulse = level == 1 || level == 2
                 ? (float) Math.sin(elapsed / 170.0) : 0f;
         float radius = Math.max(27f, Math.min(w, h) * (.078f + pulse * .003f));
         float cx = w * .15f, cy = h * .22f + pulse * 2.5f;
+
         int accent = level == 3 ? Color.rgb(248, 113, 113)
                 : level == 4 ? Color.rgb(52, 211, 153)
                 : level == 1 ? Color.rgb(250, 204, 21)
@@ -49,6 +53,7 @@ public final class AgentAvatarView extends View {
         // Dark glass-safe message card.
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.argb(225, 15, 23, 42));
+
         RectF bubble = new RectF(cx + radius * .78f, cy - radius * .92f,
                 Math.min(w * .95f, cx + radius * 5.8f), cy + radius * 1.02f);
         canvas.drawRoundRect(bubble, 18f, 18f, paint);
@@ -60,6 +65,7 @@ public final class AgentAvatarView extends View {
         paint.setColor(Color.rgb(203, 213, 225));
         canvas.drawLine(cx, cy - radius * .92f, cx + radius * .18f,
                 cy - radius * 1.28f, paint);
+
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(accent);
         canvas.drawCircle(cx + radius * .20f, cy - radius * 1.34f,
@@ -71,6 +77,7 @@ public final class AgentAvatarView extends View {
                 cx - radius * .91f, cy + radius * .42f);
         RectF rightPin = new RectF(cx + radius * .91f, cy - radius * .38f,
                 cx + radius * 1.18f, cy + radius * .42f);
+
         canvas.drawRoundRect(leftPin, 5f, 5f, paint);
         canvas.drawRoundRect(rightPin, 5f, 5f, paint);
 
@@ -79,6 +86,7 @@ public final class AgentAvatarView extends View {
         RectF shell = new RectF(cx - radius, cy - radius, cx + radius, cy + radius);
         canvas.drawRoundRect(shell, radius * .38f, radius * .38f, paint);
         paint.setColor(Color.rgb(226, 232, 240));
+
         RectF face = new RectF(cx - radius * .76f, cy - radius * .65f,
                 cx + radius * .76f, cy + radius * .62f);
         canvas.drawRoundRect(face, radius * .26f, radius * .26f, paint);
@@ -92,6 +100,7 @@ public final class AgentAvatarView extends View {
         canvas.drawLine(cx - radius * .46f, cy + radius * .39f,
                 cx - radius * .46f, cy + radius * .55f, paint);
         canvas.drawCircle(cx - radius * .42f, cy + radius * .55f, radius * .035f, paint);
+
         canvas.drawLine(cx + radius * .72f, cy + radius * .39f,
                 cx + radius * .46f, cy + radius * .39f, paint);
         canvas.drawLine(cx + radius * .46f, cy + radius * .39f,
@@ -105,22 +114,33 @@ public final class AgentAvatarView extends View {
         paint.setTextSize(Math.max(11f, Math.min(15f, h * .026f)));
         paint.setFakeBoldText(true);
         canvas.drawText("B·BOT", bubble.left + 14f, bubble.top + 20f, paint);
+
         paint.setColor(Color.WHITE);
         paint.setTextSize(Math.max(15f, Math.min(22f, h * .039f)));
         drawFittedText(canvas, message, bubble.left + 14f, bubble.centerY() + 17f,
                 bubble.width() - 28f);
+
         String note = micNote;
+
         if (note != null) {
             float y = bubble.bottom + Math.max(20f, h * .045f);
             boolean open = note.startsWith("Listening");
+
             paint.setColor(open ? Color.rgb(248, 113, 113) : Color.rgb(148, 163, 184));
             float dot = Math.max(5f, h * .011f);
-            if (open) canvas.drawCircle(bubble.left + 14f + dot, y - dot, dot * (1f + Math.abs(pulse) * .3f), paint);
+
+            if (open)
+                canvas.drawCircle(bubble.left + 14f + dot, y - dot,
+                        dot * (1f + Math.abs(pulse) * .3f), paint);
+
             paint.setTextSize(Math.max(13f, Math.min(19f, h * .033f)));
             canvas.drawText(note, bubble.left + 14f + (open ? dot * 3f : 0f), y, paint);
+
             if (open) postInvalidateDelayed(90L);
         }
+
         paint.setFakeBoldText(false);
+
         if (level == 1 || level == 2) postInvalidateDelayed(90L);
     }
 
@@ -129,7 +149,9 @@ public final class AgentAvatarView extends View {
         paint.setColor(Color.rgb(30, 41, 59));
         paint.setStrokeWidth(Math.max(3f, radius * .075f));
         paint.setStrokeCap(Paint.Cap.ROUND);
+
         float eyeY = cy - radius * .18f;
+
         if (level == 3) {
             // Warning eyebrows and narrow eyes.
             paint.setStyle(Paint.Style.STROKE);
@@ -150,11 +172,14 @@ public final class AgentAvatarView extends View {
             // Thinking looks sideways; speaking blinks subtly.
             float look = level == 1 ? radius * .07f : 0f;
             float eyeRadius = level == 2 && pulse < -.75f ? radius * .035f : radius * .105f;
+
             paint.setStyle(Paint.Style.FILL);
             canvas.drawCircle(cx - radius * .31f + look, eyeY, eyeRadius, paint);
             canvas.drawCircle(cx + radius * .31f + look, eyeY, eyeRadius, paint);
         }
+
         paint.setStyle(Paint.Style.STROKE);
+
         if (level == 2 && pulse > 0) {
             paint.setStyle(Paint.Style.FILL);
             canvas.drawOval(new RectF(cx - radius * .15f, cy + radius * .10f,
@@ -170,10 +195,13 @@ public final class AgentAvatarView extends View {
 
     private void drawFittedText(Canvas canvas, String text, float x, float y, float maxWidth) {
         String value = text;
+
         while (value.length() > 8 && paint.measureText(value) > maxWidth) {
             value = value.substring(0, value.length() - 2);
         }
+
         if (!value.equals(text)) value += "…";
+
         canvas.drawText(value, x, y, paint);
     }
 }

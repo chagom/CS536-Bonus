@@ -1,15 +1,12 @@
 package com.goeum.bonusglass.partb.model;
 
-/**
- * A resistor body observed on the board, with its two leads snapped to physical holes.
- */
+/** A resistor body observed on the board, with its two leads snapped to physical holes. */
 public final class ResistorDetectionResult {
     public final boolean detected;
     public final String terminalA;
     public final String terminalB;
-    /**
-     * Two normalized frame-space points: A x/y followed by B x/y.
-     */
+
+    /** Two normalized frame-space points: A x/y followed by B x/y. */
     public final float[] imageEndpoints;
     public final float confidence;
     public final String detail;

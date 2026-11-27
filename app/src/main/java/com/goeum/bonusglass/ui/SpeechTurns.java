@@ -3,10 +3,8 @@ package com.goeum.bonusglass.ui;
 import java.util.ArrayDeque;
 
 /**
- * Who may talk right now. Nothing plays over the learner while the mic is open, and an automatic
- * remark never cuts off what is already being said; it waits its turn, in order. An answer to a
- * question does not wait. What is waiting is dropped if the learner asks something, because it
- * is then stale. Waits end on their own in case the speech engine never reports back.
+ * Who may talk now. Nothing talks over the open mic; remarks wait their turn, answers do not.
+ * Waiting remarks are dropped when the learner asks something.
  */
 final class SpeechTurns {
     static final long LISTEN_LIMIT_MS = 20_000L;
@@ -39,7 +37,9 @@ final class SpeechTurns {
     /** @return a line that waited and should play now, or null */
     synchronized Line stopListening(boolean asked) {
         listeningUntilMs = -1;
+
         if (asked) waiting.clear();
+
         return waiting.poll();
     }
 
@@ -47,11 +47,14 @@ final class SpeechTurns {
     synchronized boolean offer(Line line, long nowMs) {
         boolean listening = nowMs < listeningUntilMs;
         boolean playing = playingId != null && nowMs < playingUntilMs;
+
         if (listening || (playing && !line.answer)) {
             while (waiting.size() >= MAX_WAITING) waiting.removeFirst();
+
             waiting.addLast(line);
             return false;
         }
+
         playingId = line.id;
         playingUntilMs = nowMs + PLAYING_LIMIT_MS;
         return true;
@@ -60,6 +63,7 @@ final class SpeechTurns {
     /** @return the next line to play now that this one has ended, or null */
     synchronized Line finished(String id, long nowMs) {
         if (id == null || !id.equals(playingId)) return null;
+
         playingId = null;
         return nowMs < listeningUntilMs ? null : waiting.poll();
     }

@@ -1,26 +1,21 @@
 package com.goeum.bonusglass.partb.model;
 
-/**
- * Immutable result of one markerless planar-board tracking attempt.
- */
+/** Immutable result of one markerless planar-board tracking attempt. */
 public final class BoardTrackingResult {
     public enum State {DETECTED, TRACKING, LOW_CONFIDENCE, LOST}
 
     public final State state;
     public final float confidence;
-    /**
-     * Quad around the detected hole grid; the wire detector's coordinate frame.
-     */
+
+    /** Quad around the detected hole grid; the wire detector's coordinate frame. */
     public final float[] boardCorners;
-    /**
-     * The whole board including the power rails, estimated from the terminal rows; may be null.
-     */
+
+    /** The whole board including the power rails, estimated from the terminal rows; may be null. */
     public final float[] outlineCorners;
-    /**
-     * True when the board is not visible (usually a hand over it) and its last pose is being
-     * carried along with the head motion. Good for drawing, not for analysis.
-     */
+
+    /** The board is covered and its last pose follows the head. For drawing only. */
     public final boolean poseHeld;
+
     public final float[] regionCorners;
     public final float[] holeCenters;
     public final long processingTimeMs;
@@ -47,16 +42,12 @@ public final class BoardTrackingResult {
         this.detail = detail;
     }
 
-    /**
-     * The whole-board outline when known, otherwise the hole-grid quad.
-     */
+    /** The whole-board outline when known, otherwise the hole-grid quad. */
     public float[] outlineOrBoard() {
         return outlineCorners != null ? outlineCorners : boardCorners;
     }
 
-    /**
-     * Whether there is a pose to draw: a live one, or one held while the board is covered.
-     */
+    /** Whether there is a pose to draw: a live one, or one held while the board is covered. */
     public boolean hasDisplayPose() {
         return (hasReliablePose() || poseHeld) && boardCorners != null;
     }
@@ -66,9 +57,7 @@ public final class BoardTrackingResult {
                 && boardCorners != null && regionCorners != null;
     }
 
-    /**
-     * A configurable rectangle in normalized breadboard-local coordinates.
-     */
+    /** A configurable rectangle in normalized breadboard-local coordinates. */
     public static final class BoardRegion {
         public final float left;
         public final float top;
@@ -80,6 +69,7 @@ public final class BoardTrackingResult {
                     || left >= right || top >= bottom) {
                 throw new IllegalArgumentException("Invalid normalized board region");
             }
+
             this.left = left;
             this.top = top;
             this.right = right;

@@ -19,14 +19,16 @@ import java.util.concurrent.RejectedExecutionException;
 
 import android.os.Build;
 
-public class StreamServer  {
+public class StreamServer {
     private volatile boolean running = true;
     private final ServerSocket listener;
     private final Set<Socket> clients = Collections.synchronizedSet(new HashSet<>());
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
     private byte[] latest;
     private long sequence;
+
     static final int STREAM_PORT = 8080;
+
     StreamServer() throws IOException {
         listener = new ServerSocket();
         listener.setReuseAddress(true);
@@ -34,10 +36,11 @@ public class StreamServer  {
     }
 
     private String getGlassName() {
-        if ("ARGF20".equalsIgnoreCase(Build.MODEL)) { return "RayNeo X3 Pro"; }
+        if ("ARGF20".equalsIgnoreCase(Build.MODEL)) {return "RayNeo X3 Pro";}
 
         String model = Build.MODEL;
-        if (model == null || model.trim().isEmpty()) { return "Unknown glasses"; }
+
+        if (model == null || model.trim().isEmpty()) {return "Unknown glasses";}
 
         return model.replace("\r", "").replace("\n", "").trim();
     }
@@ -48,11 +51,14 @@ public class StreamServer  {
                 try {
                     Socket socket = listener.accept();
                     socket.setSoTimeout(5000);
+
                     if (clients.size() >= 4) {
                         socket.close();
                         continue;
                     }
+
                     clients.add(socket);
+
                     try {
                         pool.execute(() -> serve(socket));
                     } catch (RejectedExecutionException e) {
@@ -66,32 +72,42 @@ public class StreamServer  {
             }
         }, "stream-accept").start();
     }
+
     synchronized void publish(byte[] jpeg) {
         latest = jpeg;
         sequence++;
         notifyAll();
     }
+
     void serve(Socket socket) {
         try (Socket s = socket) {
             BufferedReader reader =
                     new BufferedReader(new InputStreamReader(s.getInputStream(), "US-ASCII"));
             String request = reader.readLine();
+
             if (request == null)
                 return;
+
             int headerSize = request.length();
             String line;
+
             while ((line = reader.readLine()) != null && !line.isEmpty()) {
                 headerSize += line.length();
+
                 if (headerSize > 8192)
                     return;
             }
+
             OutputStream out = s.getOutputStream();
             boolean binary = request.startsWith("GET /frames HTTP/");
             boolean mjpeg = request.startsWith("GET /stream.mjpg HTTP/");
+
             if (!binary && !mjpeg) {
-                byte[] body =
-                        "<html><body style='background:#101825;color:white;font:24px sans-serif'><h2>Air2 live camera</h2><img src='/stream.mjpg'><p>USB camera preview - phone receiver test still required.</p></body></html>"
-                                .getBytes("UTF-8");
+                String page = "<html><body style='background:#101825;color:white;font:24px "
+                        + "sans-serif'><h2>Air2 live camera</h2><img src='/stream.mjpg'><p>USB "
+                        + "camera preview - phone receiver test still required.</p></body></html>";
+                byte[] body = page.getBytes("UTF-8");
+
                 out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: "
                         + body.length + "\r\nConnection: close\r\n\r\n")
                         .getBytes("US-ASCII"));
@@ -99,6 +115,7 @@ public class StreamServer  {
                 out.flush();
                 return;
             }
+
             out.write(("HTTP/1.1 200 OK\r\nContent-Type: "
                     + (binary ? "application/x-glass-frames"
                     : "multipart/x-mixed-replace; boundary=frame")
@@ -107,24 +124,32 @@ public class StreamServer  {
                     .getBytes("US-ASCII"));
             DataOutputStream data = new DataOutputStream(out);
             long seen = -1;
+
             while (running) {
                 byte[] jpeg;
+
                 synchronized (this) {
                     while (running && (latest == null || sequence == seen))
                         wait(1000);
+
                     if (!running)
                         break;
+
                     jpeg = latest;
                     seen = sequence;
                 }
+
                 if (binary)
                     data.writeInt(jpeg.length);
                 else
                     data.writeBytes("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                             + jpeg.length + "\r\n\r\n");
+
                 data.write(jpeg);
+
                 if (!binary)
                     data.writeBytes("\r\n");
+
                 data.flush();
             }
         } catch (Exception e) {
@@ -134,15 +159,19 @@ public class StreamServer  {
             clients.remove(socket);
         }
     }
+
     void close() {
         running = false;
+
         synchronized (this) {
             notifyAll();
         }
+
         try {
             listener.close();
         } catch (IOException ignored) {
         }
+
         synchronized (clients) {
             for (Socket s : clients)
                 try {
@@ -150,6 +179,7 @@ public class StreamServer  {
                 } catch (IOException ignored) {
                 }
         }
+
         pool.shutdownNow();
     }
 }

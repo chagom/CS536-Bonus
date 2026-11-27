@@ -1,8 +1,6 @@
 package com.goeum.glass_sender;
 
-/**
- * Finds the start and end of one spoken answer from loudness alone.
- */
+/** Finds the start and end of one spoken answer from loudness alone. */
 public final class SpeechEndpointer {
     public enum State {WAITING, SPEAKING, DONE, NO_SPEECH}
 
@@ -24,12 +22,16 @@ public final class SpeechEndpointer {
 
     public State feed(double rms, long frameMs) {
         if (state == State.DONE || state == State.NO_SPEECH) return state;
+
         elapsedMs += frameMs;
+
         if (state == State.WAITING) {
             floor = floor < 0 ? rms : floor * 0.95 + rms * 0.05;
             double level = Math.max(MIN_LEVEL, floor * ABOVE_FLOOR);
+
             if (rms < level) {
                 loudFrames = 0;
+
                 if (elapsedMs >= onsetMs) state = State.NO_SPEECH;
             } else if (++loudFrames >= ONSET_FRAMES) {
                 state = State.SPEAKING;
@@ -39,9 +41,11 @@ public final class SpeechEndpointer {
             }
         } else {
             silentMs = rms < threshold * 0.6 ? silentMs + frameMs : 0;
+
             if (silentMs >= endSilenceMs || elapsedMs - speechStartMs >= maxSpeechMs)
                 state = State.DONE;
         }
+
         frame++;
         return state;
     }

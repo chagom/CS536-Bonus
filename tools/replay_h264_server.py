@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Replays a recorded glasses stream so the phone app can be tested without the glasses.
 
 Serves GET /h264 exactly like sender/H264StreamServer (same headers and packet framing),
@@ -213,6 +212,8 @@ def serve_control(client, stills):
             client.sendall(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             return
         if not request.startswith(b"GET /snapshot"):
+            if request.startswith(b"GET /overlay"):   # what the glasses would draw
+                print("overlay " + request.split(b" ")[1].decode(errors="replace"), flush=True)
             client.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             return
         jpeg = open(next(stills), "rb").read()

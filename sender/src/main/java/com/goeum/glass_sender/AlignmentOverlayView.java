@@ -12,6 +12,7 @@ public final class AlignmentOverlayView extends View {
     private final Paint crossPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint boardPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hintFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint partsPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
 
@@ -33,7 +34,11 @@ public final class AlignmentOverlayView extends View {
 
         hintPaint.setColor(Color.rgb(255, 214, 10));
         hintPaint.setStyle(Paint.Style.STROKE);
-        hintPaint.setStrokeWidth(7f);
+        hintPaint.setStrokeWidth(12f);
+
+        // A see-through display shows dark as clear, so the fill only tints the spot.
+        hintFill.setColor(Color.argb(70, 255, 214, 10));
+        hintFill.setStyle(Paint.Style.FILL);
 
         partsPaint.setColor(Color.WHITE);
         partsPaint.setTextAlign(Paint.Align.RIGHT);
@@ -85,6 +90,7 @@ public final class AlignmentOverlayView extends View {
             for (int i = 1; i < 4; i++) path.lineTo(hint[i * 2] * w, hint[i * 2 + 1] * h);
 
             path.close();
+            canvas.drawPath(path, hintFill);
             canvas.drawPath(path, hintPaint);
         }
 

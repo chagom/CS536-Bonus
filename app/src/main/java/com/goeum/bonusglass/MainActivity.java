@@ -45,6 +45,7 @@ import com.goeum.bonusglass.agent.ScanTriggerPolicy;
 import com.goeum.bonusglass.partb.dashboard.ResearchDashboardServer;
 import com.goeum.bonusglass.partb.metrics.StreamMetrics;
 import com.goeum.bonusglass.partb.vision.BoardActivityMeter;
+import com.goeum.bonusglass.partb.vision.BoardAnchor;
 import com.goeum.bonusglass.partb.calibration.DisplayCalibration;
 import com.goeum.bonusglass.partb.vision.AutoZoom;
 import com.goeum.bonusglass.partb.transport.GlassesDisplayClient;
@@ -269,6 +270,8 @@ public class MainActivity extends AppCompatActivity {
     private static final long AI_BOX_MS = 25_000L;
 
     private volatile float[] hintFrameCorners;  // normalized frame corners, or null
+    private float[] hintOnBoard;                // the last placed box in board units
+    private String hintOnBoardProblem;
     private volatile long lastHandsActiveMs = -1;
     private volatile int reportedHintLevel;
 
@@ -309,11 +312,14 @@ public class MainActivity extends AppCompatActivity {
     /** Hands counted as on the board for this long after the last busy sample. */
     private static final long HANDS_RECENT_MS = 3000L;
 
+    // The box comes back sooner: right after the hands leave is when it is looked for.
+    private static final long HINT_HANDS_MS = 1000L;
+
     // of the frame per sample: a head turn, overlay would lag
     private static final float HEAD_MOVING_SHIFT = .08f;
     private static final int BUSY_SAMPLES_FOR_WORK = 3;
 
-    /** How long the yellow box may stay without a fresh grid fit. */
+    /** How long the yellow box may stay while the board itself is not tracked. */
     private static final long HINT_HOLD_MS = 2000L;
 
     private static final String DEMO_PREFS = "assembly_demo";
@@ -1364,7 +1370,7 @@ public class MainActivity extends AppCompatActivity {
                                 rememberSightings(lattice != null, resistorResult, power, jumpers,
                                         parts);
 
-                            updateHint(lattice, SystemClock.elapsedRealtime());
+                            updateHint(lattice, result.boardCorners, SystemClock.elapsedRealtime());
                             Log.i("FrameTiming", String.format(Locale.US,
                                     "tracker=%d grid=%d resistor=%d power=%d jumper=%d parts=%d ms",
                                     result.processingTimeMs, stages[0] - stageStart,
@@ -1870,7 +1876,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** Finds the current problem, climbs the help ladder, and places the yellow box. */
-    private void updateHint(BreadboardLattice lattice, long now) {
+    private void updateHint(BreadboardLattice lattice, float[] board, long now) {
         String problem = null, target = null;   // the exact error, and the parts it concerns
         List<double[]> points = new ArrayList<>();
         CircuitEvaluation e = latestEvaluation;
@@ -1997,21 +2003,14 @@ public class MainActivity extends AppCompatActivity {
 
         hintBox = box;
 
-        // The assistant's box wins over the ladder's: it is what it talks about.
-        if (pointed != null && (box == null || level < 3)) box = pointed;
+        // The assistant's box wins over the ladder's, it is what it talks about; at level 3 the
+        // ladder's tight box does, and at level 4 the box matches the spoken fix again.
+        if (pointed != null && (box == null || level != 3)) box = pointed;
 
-        // Keep the box through a short grid dropout, not with hands over the board.
-        boolean wanted = box != null && (level >= 2 || box == pointed) && !working;
-
-        if (wanted && lattice == null && hintFrameCorners != null
-                && now - lastHintFitMs < HINT_HOLD_MS) {
-            return;
-        }
-
+        boolean wanted = box != null && (level >= 2 || box == pointed);
         float[] corners = null;
 
         if (wanted && lattice != null) {
-            lastHintFitMs = now;
             corners = new float[8];
             double[][] c = {{box[0], box[1]}, {box[2], box[1]}, {box[2], box[3]}, {box[0], box[3]}};
 
@@ -2020,13 +2019,27 @@ public class MainActivity extends AppCompatActivity {
                 corners[i * 2] = f[0];
                 corners[i * 2 + 1] = f[1];
             }
+
+            hintOnBoard = BoardAnchor.toBoard(board, corners);
+            hintOnBoardProblem = problem;
+        } else if (lattice != null || !Objects.equals(problem, hintOnBoardProblem)) {
+            hintOnBoard = null;
+        } else {
+            // No grid, so no part positions: the last box rides on the board outline.
+            corners = BoardAnchor.toFrame(board, hintOnBoard);
         }
+
+        boolean handsOver = lastHandsActiveMs >= 0 && now - lastHandsActiveMs < HINT_HANDS_MS;
+
+        if (handsOver) corners = null;   // not with hands over the board
+
+        if (corners != null) lastHintFitMs = now;
 
         if ((corners == null) != (hintFrameCorners == null)) {
             Log.i("Scaffolding", (corners == null ? "box off" : "box on")
-                    + (working ? " (hands on the board)" : lattice == null ? " (no grid)" : ""));
+                    + (handsOver ? " (hands on the board)" : lattice == null ? " (no grid)" : ""));
             slog("hint_box", "on", corners != null, "level", level, "problem", problem,
-                    "why", working ? "hands" : lattice == null ? "no_grid" : null);
+                    "why", handsOver ? "hands" : lattice == null ? "no_grid" : null);
         }
 
         hintFrameCorners = corners;
@@ -2187,6 +2200,7 @@ public class MainActivity extends AppCompatActivity {
         aiAlsoSeen = new ArrayList<>();
 
         hintFrameCorners = null;
+        hintOnBoard = null;
         reportedHintLevel = 0;
 
         reportedOled = null;

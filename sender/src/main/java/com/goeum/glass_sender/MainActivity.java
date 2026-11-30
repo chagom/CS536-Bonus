@@ -34,6 +34,7 @@ import android.widget.FrameLayout;
 
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
+import android.media.MediaFormat;
 import android.media.MediaCodec;
 
 import android.view.Surface;
@@ -98,6 +99,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     private int streamHeight;
     private int streamFps;
     private int streamBitrate;
+    private boolean streamHevc;
 
     private int previewJpegQuality;
     private int previewFrameInterval;
@@ -123,9 +125,14 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
             streamHeight = size[1];
             streamFps = 30;
 
-            // 8 Mbps at 1280x960, scaled by pixels, unless stream_bitrate is set.
+            streamHevc = "hevc".equals(kept("stream_codec", "avc"));
+
+            // 8 Mbps at 1280x960, scaled by pixels, 60% of that for H.265, unless
+            // stream_bitrate is set.
             streamBitrate = (int) Math.min(20_000_000L,
                     8_000_000L * streamWidth * streamHeight / (1280 * 960));
+
+            if (streamHevc) streamBitrate = streamBitrate * 3 / 5;
 
             try {
                 streamBitrate = Integer.parseInt(kept("stream_bitrate",
@@ -586,6 +593,7 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                     streamHeight,
                     videoRotation
             );
+            h264server.setVideoCodec(streamHevc ? "hevc" : "avc");
             h264server.start();
 
             frameCount = 0;
@@ -613,10 +621,11 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
                             if (frameCount == 1 || frameCount % 30 == 0) {
                                 runOnUiThread(() -> report(
-                                        "CAMERA2 H.264 LIVE | " + streamWidth + "x" + streamHeight
+                                        "CAMERA2 " + (streamHevc ? "H.265" : "H.264") + " LIVE | "
+                                                + streamWidth + "x" + streamHeight
                                                 + " | frame " + frameCount
-                                                + "\nH.264 port " + H264StreamServer.PORT +
-                                                " | /h264"
+                                                + "\nVideo port " + H264StreamServer.PORT +
+                                                (streamHevc ? " | /h265" : " | /h264")
                                 ));
                             }
                         }
@@ -650,6 +659,8 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
                     }
             );
 
+            x3Pipeline.setCodec(streamHevc ? MediaFormat.MIMETYPE_VIDEO_HEVC
+                    : MediaFormat.MIMETYPE_VIDEO_AVC);
             x3Pipeline.start();
             applyCameraView();
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

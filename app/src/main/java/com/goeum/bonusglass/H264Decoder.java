@@ -14,28 +14,35 @@ import android.os.Build;
 
 public final class H264Decoder implements Closeable {
     private static final String TAG = "H264Decoder";
-    private static final String MIME_TYPE = MediaFormat.MIMETYPE_VIDEO_AVC;
 
     private final MediaCodec decoder;
     private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
     private boolean closed;
 
     public H264Decoder(int width, int height, int rotation, Surface surface) throws IOException {
-        MediaFormat format = MediaFormat.createVideoFormat(MIME_TYPE, width, height);
+        this("avc", width, height, rotation, surface);
+    }
+
+    /** codec: the stream's X-Video-Codec, "hevc" for H.265, anything else H.264. */
+    public H264Decoder(String codec, int width, int height, int rotation, Surface surface)
+            throws IOException {
+        String mime = "hevc".equalsIgnoreCase(codec) ? MediaFormat.MIMETYPE_VIDEO_HEVC
+                : MediaFormat.MIMETYPE_VIDEO_AVC;
+        MediaFormat format = MediaFormat.createVideoFormat(mime, width, height);
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height);
 
         if (rotation != 0) {
             format.setInteger(MediaFormat.KEY_ROTATION, rotation);
         }
 
-        decoder = MediaCodec.createDecoderByType(MIME_TYPE);
+        decoder = MediaCodec.createDecoderByType(mime);
 
         format.setInteger(MediaFormat.KEY_PRIORITY, 0);
 
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 MediaCodecInfo.CodecCapabilities capabilities =
-                        decoder.getCodecInfo().getCapabilitiesForType(MIME_TYPE);
+                        decoder.getCodecInfo().getCapabilitiesForType(mime);
 
                 if (capabilities.isFeatureSupported(
                         MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {
@@ -52,7 +59,7 @@ public final class H264Decoder implements Closeable {
             decoder.start();
 
             Log.i(TAG, "Started " + decoder.getName()
-                    + " | " + width + "x" + height
+                    + " | " + mime + " " + width + "x" + height
                     + " | rotation=" + rotation);
         } catch (Exception error) {
             try {
@@ -60,7 +67,7 @@ public final class H264Decoder implements Closeable {
             } catch (Exception ignored) {
             }
 
-            throw new IOException("Unable to start H.264 decoder", error);
+            throw new IOException("Unable to start the " + mime + " decoder", error);
         }
     }
 

@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.util.Arrays;
 
 import android.media.MediaCodec;
+import android.media.MediaFormat;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.graphics.YuvImage;
@@ -77,6 +78,7 @@ public final class Camera2H264Pipeline implements Closeable {
     private final int height;
     private final int frameRate;
     private final int bitRate;
+    private String codec = MediaFormat.MIMETYPE_VIDEO_AVC;
     private final SurfaceH264Encoder.Listener listener;
 
     private HandlerThread cameraThread;
@@ -102,13 +104,18 @@ public final class Camera2H264Pipeline implements Closeable {
         this.previewListener = previewListener;
     }
 
+    /** video/avc (default) or video/hevc; before start(). */
+    public void setCodec(String mime) {
+        codec = mime;
+    }
+
     @SuppressLint("MissingPermission")
     public void start() throws IOException {
         cameraThread = new HandlerThread("camera2-h264");
         cameraThread.start();
         cameraHandler = new Handler(cameraThread.getLooper());
 
-        encoder = new SurfaceH264Encoder(width, height, frameRate, bitRate, listener);
+        encoder = new SurfaceH264Encoder(codec, width, height, frameRate, bitRate, listener);
         // Small preview: a full-size YUV output beside the encoder slows the camera at 1920x1440.
         imageReader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2);
         imageReader.setOnImageAvailableListener(this::handlePreviewImage, cameraHandler);

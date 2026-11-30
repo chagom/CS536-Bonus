@@ -146,7 +146,8 @@ public final class StreamViewerActivity extends AppCompatActivity {
         runOnUiThread(() -> fitVideo(width, height, rotation));
 
         Surface surface = new Surface(video.getSurfaceTexture());
-        H264Decoder decoder = new H264Decoder(width, height, 0, surface);
+        H264Decoder decoder = new H264Decoder(c.getHeaderField("X-Video-Codec"), width, height,
+                0, surface);
 
         try {
             long lastShown = 0;

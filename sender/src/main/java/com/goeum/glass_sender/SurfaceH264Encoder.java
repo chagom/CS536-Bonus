@@ -20,8 +20,7 @@ public final class SurfaceH264Encoder implements Closeable {
     }
 
     private static final String TAG = "SurfaceH264Encoder";
-    private static final String MIME_TYPE = MediaFormat.MIMETYPE_VIDEO_AVC;
-
+    private final String mime;   // video/avc or video/hevc
     private final MediaCodec encoder;
     private final Surface inputSurface;
     private final Listener listener;
@@ -32,11 +31,12 @@ public final class SurfaceH264Encoder implements Closeable {
     private long outputFrameCount;
     private long outputWindowStarted;
 
-    public SurfaceH264Encoder(int width, int height, int frameRate, int bitRate,
+    public SurfaceH264Encoder(String mime, int width, int height, int frameRate, int bitRate,
                               Listener listener) throws IOException {
+        this.mime = mime;
         this.listener = listener;
 
-        MediaFormat format = MediaFormat.createVideoFormat(MIME_TYPE, width, height);
+        MediaFormat format = MediaFormat.createVideoFormat(mime, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         format.setInteger(MediaFormat.KEY_BIT_RATE, bitRate);
@@ -57,16 +57,18 @@ public final class SurfaceH264Encoder implements Closeable {
         MediaCodec createdEncoder;
 
         try {
-            createdEncoder = MediaCodec.createByCodecName("c2.qti.avc.encoder");
+            boolean hevc = MediaFormat.MIMETYPE_VIDEO_HEVC.equals(mime);
+            createdEncoder = MediaCodec.createByCodecName(hevc ? "c2.qti.hevc.encoder"
+                    : "c2.qti.avc.encoder");
         } catch (Exception error) {
-            Log.w(TAG, "Qualcomm encoder unavailable; using default AVC encoder", error);
-            createdEncoder = MediaCodec.createEncoderByType(MIME_TYPE);
+            Log.w(TAG, "Qualcomm encoder unavailable; using the default " + mime, error);
+            createdEncoder = MediaCodec.createEncoderByType(mime);
         }
 
         if (Build.VERSION.SDK_INT >= 30) {
             try {
                 MediaCodecInfo.CodecCapabilities capabilities =
-                        createdEncoder.getCodecInfo().getCapabilitiesForType(MIME_TYPE);
+                        createdEncoder.getCodecInfo().getCapabilitiesForType(mime);
 
                 if (capabilities.isFeatureSupported(
                         MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)) {

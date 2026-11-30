@@ -1041,7 +1041,8 @@ public class MainActivity extends AppCompatActivity {
                 configureVideoTransform(width, height, rotation);
 
                 decoderSurface = new Surface(videoTexture.getSurfaceTexture());
-                decoder = new H264Decoder(width, height, 0, decoderSurface);
+                decoder = new H264Decoder(c.getHeaderField("X-Video-Codec"), width, height, 0,
+                        decoderSurface);
 
                 synchronized (this) {
                     if (connectionId != session) {

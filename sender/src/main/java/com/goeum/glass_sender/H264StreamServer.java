@@ -56,6 +56,12 @@ public final class H264StreamServer implements Closeable {
     private final int videoWidth;
     private final int videoHeight;
     private final int videoRotation;
+    private volatile String videoCodec = "avc";
+
+    /** "avc" or "hevc", announced to viewers. */
+    public void setVideoCodec(String codec) {
+        videoCodec = codec;
+    }
 
     public H264StreamServer(String glassName, int videoWidth, int videoHeight,
                             int videoRotation) throws IOException {
@@ -154,7 +160,8 @@ public final class H264StreamServer implements Closeable {
                 if (headerSize > 8192) return;
             }
 
-            if (!request.startsWith("GET /h264 HTTP/")) {
+            // /h265 is the same stream, named after the codec in use.
+            if (!request.startsWith("GET /h264 HTTP/") && !request.startsWith("GET /h265 HTTP/")) {
                 writeNotFound(client);
                 return;
             }
@@ -168,6 +175,7 @@ public final class H264StreamServer implements Closeable {
                     + "X-Video-Width: " + videoWidth + "\r\n"
                     + "X-Video-Height: " + videoHeight + "\r\n"
                     + "X-Video-Rotation: " + videoRotation + "\r\n"
+                    + "X-Video-Codec: " + videoCodec + "\r\n"
                     + "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
             output.flush();
 

@@ -4,7 +4,7 @@ The glasses (RayNeo X3 Pro) send their camera to the phone. The phone finds the 
 checks the wiring against the Arduino Dino Game circuit, and draws hints back in the glasses.
 When the hints are not enough, a small server on the laptop asks a vision model.
 
-![Runner game circuit](../docs/images/circuit-runner.png)
+![Runner game circuit](../docs/images/circuit-runner.svg)
 
 Devices I used: X3 Pro `A06B4A94816B563`, phone `ZT4228FMNW`, and a MacBook with the Arduino
 plugged in. Use a real data cable for the glasses; a charging-only cable won't show up in adb.

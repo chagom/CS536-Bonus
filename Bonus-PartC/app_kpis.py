@@ -27,19 +27,24 @@ def pct(values, q):
 
 def session_kpis(path):
     events = [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
-    kpis = {"session": events[0].get("session_id") if events else path,
-            "circuit": events[0].get("circuit") if events else None,
-            "condition": events[0].get("condition") if events else None}
+    kpis = {
+        "session": events[0].get("session_id") if events else path,
+        "circuit": events[0].get("circuit") if events else None,
+        "condition": events[0].get("condition") if events else None
+    }
     completion = None
     first_hint = []
     open_problems = {}
     asks, replies = [], []
     calls = errors = attempts = failed = disconnects = 0
     max_level = 0
+
     for e in events:
         t, kind = e["elapsed_ms"], e["type"]
+
         if kind == "progress" and completion is None:
             states = list(e.get("states", {}).values())
+
             if states and all(str(s).startswith("DONE") for s in states):
                 completion = t / 1000
         elif kind == "problem" and e.get("problem"):
@@ -50,6 +55,7 @@ def session_kpis(path):
             asks.append(t)
         elif kind == "model_turn":
             calls += 1
+
             if e.get("kind") == "user" and len(replies) < len(asks):
                 replies.append(t - asks[len(replies)])
         elif kind == "model_error":
@@ -61,6 +67,7 @@ def session_kpis(path):
             max_level = max(max_level, e.get("level", 0))
         elif kind == "disconnect":
             disconnects += 1
+
     kpis.update({
         "duration_s": events[-1]["elapsed_ms"] / 1000 if events else 0,
         "completion_s": completion,
@@ -79,24 +86,33 @@ def session_kpis(path):
 
 def tracking_uptime(metrics_csv):
     rows = list(csv.DictReader(open(metrics_csv)))
-    return sum(r["tracking_state"] in ("TRACKING", "DETECTED") for r in rows) / len(rows) if rows else None
+    return sum(r["tracking_state"] in ("TRACKING", "DETECTED")
+               for r in rows) / len(rows) if rows else None
 
 
 def main():
     args = sys.argv[1:]
     metrics = None
+
     if args[:1] == ["--metrics"]:
         metrics, args = args[1], args[2:]
+
     rows = [session_kpis(p) for p in args]
+
     if metrics:
         for r in rows:
             r["tracking_uptime"] = tracking_uptime(metrics)
+
     if not rows:
         sys.exit(__doc__)
+
     keys = list(rows[0])
     print("\t".join(keys))
+
     for r in rows:
-        print("\t".join("-" if r[k] is None else f"{r[k]:.2f}" if isinstance(r[k], float) else str(r[k]) for k in keys))
+        print("\t".join(
+            "-" if r[k] is None else f"{r[k]:.2f}" if isinstance(r[k], float) else str(r[k])
+            for k in keys))
 
 
 if __name__ == "__main__":

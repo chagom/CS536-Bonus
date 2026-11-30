@@ -118,10 +118,20 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 //            X3PipelineMode.CAMERA1_JPEG;
     private void configureDevice() {
         if (isX3Pro()) {
-            streamWidth = 1280;
-            streamHeight = 960;
+            int[] size = streamSize();
+            streamWidth = size[0];
+            streamHeight = size[1];
             streamFps = 30;
-            streamBitrate = 8_000_000;
+
+            // 8 Mbps at 1280x960, scaled by pixels, unless stream_bitrate is set.
+            streamBitrate = (int) Math.min(20_000_000L,
+                    8_000_000L * streamWidth * streamHeight / (1280 * 960));
+
+            try {
+                streamBitrate = Integer.parseInt(kept("stream_bitrate",
+                        String.valueOf(streamBitrate)));
+            } catch (NumberFormatException ignored) {
+            }
 
             previewJpegQuality = 85;
             previewFrameInterval = 2;
@@ -198,6 +208,29 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         applyWifiDirect(intent);
+    }
+
+    /** A launch extra kept for later starts; "default" clears it. */
+    private String kept(String key, String fallback) {
+        SharedPreferences prefs = getSharedPreferences(CAMERA_PREFS, MODE_PRIVATE);
+        String extra = getIntent().getStringExtra(key);
+
+        if ("default".equals(extra)) prefs.edit().remove(key).apply();
+        else if (extra != null && extra.matches("[0-9a-z]+"))
+            prefs.edit().putString(key, extra).apply();
+
+        return prefs.getString(key, fallback);
+    }
+
+    /** Launch extra stream_size=WxH, 4:3 like 1920x1440. */
+    private int[] streamSize() {
+        String[] parts = kept("stream_size", "1280x960").split("x");
+
+        try {
+            return new int[]{Integer.parseInt(parts[0]), Integer.parseInt(parts[1])};
+        } catch (RuntimeException error) {
+            return new int[]{1280, 960};
+        }
     }
 
     /** Launch extras: p2p_name + p2p_pass start a Wi-Fi Direct group, p2p_off removes it. */

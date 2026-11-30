@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Checks the replay server's one-packet queue with a synthetic recording (GOP of 10).
 
     python3 tools/test_replay_h264_server.py

@@ -4,8 +4,7 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
-// Optional overrides from the git-ignored local.properties (no secrets: the model key stays
-// on the laptop agent server).
+// Optional overrides from local.properties.
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use { load(it) }
@@ -39,9 +38,8 @@ android {
         buildConfig = true
     }
 
-    // Field trials over HTTP/3 to the replay VM: its self-signed certificate lives in the
-    // git-ignored src/vmquic (it carries the VM's address). Without that folder debug builds
-    // trust only the system certificates, as before.
+    // HTTP/3 trials trust the replay VM's own certificate from src/vmquic when it is there;
+    // otherwise debug builds trust only the system certificates.
     val vmQuic = file("src/vmquic").exists()
     sourceSets.getByName("debug") { if (vmQuic) res.srcDir("src/vmquic/res") }
     buildTypes {

@@ -48,6 +48,17 @@ Use `x264` and a different name (e.g. `avc24`) for the H.264 side.
 
 ## Results
 
+HTTP/3 first, VM to phone, 5 runs each protocol taking turns (Part C `tr-*` sets):
+
+| | HTTP/1.1 (TCP) | HTTP/3 (QUIC) |
+|---|---|---|
+| 5G: fps | 17.6 | 15.4 |
+| 5G: first packet | 193 ms | 568 ms |
+| 5G: time stalled | 0.35 s | 0.45 s |
+| PAL3.0 / home: first packet | 51 / 47 ms | 297 / 247 ms |
+
+No gain anywhere, and slower to start, so I dropped it and changed the codec instead.
+
 5G uplink A/B on 2026-11-30 (school hallway, 1–2 bars, all runs on 5G; medians over the last
 50 s of each run):
 

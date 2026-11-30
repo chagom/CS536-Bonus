@@ -18,19 +18,23 @@ public final class CircuitEvaluatorTest {
     private BreadboardDefinition board;
     private CircuitEvaluator evaluator;
 
-    @Before public void setUp() {
+    @Before
+    public void setUp() {
         reference = CircuitCatalog.find("led-basic-mvp");
         board = BreadboardDefinition.builder("electrical-equivalence-test-board")
                 .addHole("P1", "POWER_RAIL").addHole("P2", "POWER_RAIL").addHole("P3", "POWER_RAIL")
                 .addHole("A1", "ROW_1_LEFT").addHole("C1", "ROW_1_LEFT").addHole("E1", "ROW_1_LEFT")
                 .addHole("A2", "ROW_2_LEFT").addHole("C2", "ROW_2_LEFT").addHole("E2", "ROW_2_LEFT")
-                .addHole("F1", "ROW_1_RIGHT").addHole("G1", "ROW_1_RIGHT").addHole("J1", "ROW_1_RIGHT")
-                .addHole("N1", "GROUND_RAIL").addHole("N2", "GROUND_RAIL").addHole("N3", "GROUND_RAIL")
+                .addHole("F1", "ROW_1_RIGHT").addHole("G1", "ROW_1_RIGHT").addHole("J1",
+                        "ROW_1_RIGHT")
+                .addHole("N1", "GROUND_RAIL").addHole("N2", "GROUND_RAIL").addHole("N3",
+                        "GROUND_RAIL")
                 .build();
         evaluator = new CircuitEvaluator();
     }
 
-    @Test public void equivalentHolesAndFreeAssemblyOrderAreAccepted() {
+    @Test
+    public void equivalentHolesAndFreeAssemblyOrderAreAccepted() {
         ObservedCircuitGraph.Builder firstOrder = completeAssembly();
         ObservedCircuitGraph.Builder differentOrder = new ObservedCircuitGraph.Builder(board)
                 .addWire("ground-wire", "A2", "N3")
@@ -43,13 +47,15 @@ public final class CircuitEvaluatorTest {
 
         CircuitEvaluation first = evaluator.evaluate(reference, firstOrder.build());
         CircuitEvaluation second = evaluator.evaluate(reference, differentOrder.build());
+
         assertTrue(first.complete);
         assertTrue(second.complete);
         assertEquals(1f, first.coverage, 0f);
         assertEquals(first.coverage, second.coverage, 0f);
     }
 
-    @Test public void removingWireRecomputesConnectivity() {
+    @Test
+    public void removingWireRecomputesConnectivity() {
         ObservedCircuitGraph.Builder editor = completeAssembly();
         assertTrue(evaluator.evaluate(reference, editor.build()).complete);
 
@@ -60,7 +66,8 @@ public final class CircuitEvaluatorTest {
         assertEquals(1, afterRemoval.missing.size());
     }
 
-    @Test public void shortBetweenReferenceNetsIsIncorrectEvenAtFullCoverage() {
+    @Test
+    public void shortBetweenReferenceNetsIsIncorrectEvenAtFullCoverage() {
         ObservedCircuitGraph.Builder editor = completeAssembly()
                 .addWire("short", "P2", "C1");
         CircuitEvaluation result = evaluator.evaluate(reference, editor.build());
@@ -70,7 +77,8 @@ public final class CircuitEvaluatorTest {
         assertFalse(result.incorrect.isEmpty());
     }
 
-    @Test public void uncertainObservationIsNotReportedAsMissing() {
+    @Test
+    public void uncertainObservationIsNotReportedAsMissing() {
         ObservedCircuitGraph.Builder editor = completeAssembly()
                 .removeWire("ground-wire")
                 .markConstraintUnknown("required_ground");
@@ -81,7 +89,8 @@ public final class CircuitEvaluatorTest {
         assertFalse(result.complete);
     }
 
-    @Test public void redundantWireInsideSameNetIsElectricallyValid() {
+    @Test
+    public void redundantWireInsideSameNetIsElectricallyValid() {
         CircuitEvaluation result = evaluator.evaluate(reference,
                 completeAssembly().addWire("redundant-power", "P1", "P2").build());
         assertTrue(result.complete);

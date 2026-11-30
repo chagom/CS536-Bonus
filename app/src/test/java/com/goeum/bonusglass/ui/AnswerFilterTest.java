@@ -23,7 +23,8 @@ public class AnswerFilterTest {
 
     @Test
     public void longChatterIsNotAnAnswerUnlessTapped() {
-        String chatter = "so we went over there and then he said the booth on the left has the better coffee";
+        String chatter = "so we went over there and then he said the booth on the left has the "
+                + "better coffee";
         assertFalse(AnswerFilter.accept(chatter, 0.85, false));
         assertTrue(AnswerFilter.accept(chatter, 0.85, true));
         assertFalse(AnswerFilter.accept(chatter, 0.2, true));

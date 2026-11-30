@@ -156,6 +156,11 @@ final class Quad {
         return h;
     }
 
+    static float[] center(float[] corners) {
+        return new float[]{(corners[0] + corners[2] + corners[4] + corners[6]) / 4,
+                (corners[1] + corners[3] + corners[5] + corners[7]) / 4};
+    }
+
     /** The four unit-square points mapped through the homography. */
     static float[] project(double[] h, float[] source) {
         float[] result = new float[8];
@@ -198,32 +203,36 @@ final class Quad {
         return (float) Math.abs(area * .5);
     }
 
-    /** Rotates the corner order in place to best match the previous corners. */
+    /** Reorders the corners in place to best match the previous ones, either winding. */
     static void alignOrder(float[] corners, float[] previous) {
-        int bestShift = 0;
+        int bestShift = 0, bestStep = 1;
         double bestCost = Double.MAX_VALUE;
 
-        for (int shift = 0; shift < 4; shift++) {
-            double cost = 0;
+        // A flipped winding blends opposite corners and squashes the quad.
+        for (int step = 1; step <= 3; step += 2) {
+            for (int shift = 0; shift < 4; shift++) {
+                double cost = 0;
 
-            for (int i = 0; i < 4; i++) {
-                int j = (i + shift) % 4;
-                cost += Math.hypot(corners[j * 2] - previous[i * 2],
-                        corners[j * 2 + 1] - previous[i * 2 + 1]);
-            }
+                for (int i = 0; i < 4; i++) {
+                    int j = (shift + i * step) % 4;
+                    cost += Math.hypot(corners[j * 2] - previous[i * 2],
+                            corners[j * 2 + 1] - previous[i * 2 + 1]);
+                }
 
-            if (cost < bestCost) {
-                bestCost = cost;
-                bestShift = shift;
+                if (cost < bestCost) {
+                    bestCost = cost;
+                    bestShift = shift;
+                    bestStep = step;
+                }
             }
         }
 
-        if (bestShift == 0) return;
+        if (bestShift == 0 && bestStep == 1) return;
 
         float[] copy = corners.clone();
 
         for (int i = 0; i < 4; i++) {
-            int j = (i + bestShift) % 4;
+            int j = (bestShift + i * bestStep) % 4;
             corners[i * 2] = copy[j * 2];
             corners[i * 2 + 1] = copy[j * 2 + 1];
         }

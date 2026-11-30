@@ -11,16 +11,20 @@ import com.goeum.bonusglass.partb.circuit.CircuitDefinition.ElectricalConstraint
 
 import org.junit.Test;
 
+import java.util.List;
+
 public class VisionObservationTest {
     private final CircuitDefinition circuit = CircuitCatalog.find("led-basic-mvp");
     private final BreadboardDefinition board = BreadboardLattice.definition(30);
 
-    private static boolean has(java.util.List<ElectricalConstraint> list, String id) {
+    private static boolean has(List<ElectricalConstraint> list, String id) {
         for (ElectricalConstraint c : list) if (c.id.equals(id)) return true;
+
         return false;
     }
 
-    @Test public void resistorAloneLeavesPowerMissingAndLedUnknown() {
+    @Test
+    public void resistorAloneLeavesPowerMissingAndLedUnknown() {
         VisionObservation.Seen seen = new VisionObservation.Seen();
         seen.resistorHoles = new String[]{"I10", "G15"};
         VisionObservation.Outcome outcome = VisionObservation.evaluate(circuit, board, seen);
@@ -30,7 +34,8 @@ public class VisionObservationTest {
         assertEquals(0, outcome.evaluation.incorrect.size());
     }
 
-    @Test public void supplyJumperToEitherResistorLeadCompletesPower() {
+    @Test
+    public void supplyJumperToEitherResistorLeadCompletesPower() {
         for (String target : new String[]{"J10", "F15"}) {      // same strips as I10 and G15
             VisionObservation.Seen seen = new VisionObservation.Seen();
             seen.resistorHoles = new String[]{"I10", "G15"};
@@ -42,7 +47,8 @@ public class VisionObservationTest {
         }
     }
 
-    @Test public void buttonCircuitAsSuggestedToTheUser() {
+    @Test
+    public void buttonCircuitAsSuggestedToTheUser() {
         // Button across the channel at E8/F8 and E10/F10, resistor I10-G15, yellow wire
         // C26-F15, LED A26-A27, supply on the J-side rails with jumpers to columns 8 and 27.
         CircuitDefinition button = CircuitCatalog.find("led-button");
@@ -61,19 +67,22 @@ public class VisionObservationTest {
         assertTrue(outcome.evaluation.complete);
     }
 
-    @Test public void buttonAloneLeavesItsConnectionsMissing() {
+    @Test
+    public void buttonAloneLeavesItsConnectionsMissing() {
         CircuitDefinition button = CircuitCatalog.find("led-button");
         VisionObservation.Seen seen = new VisionObservation.Seen();
         seen.buttonSideA = new String[]{"E8", "F8"};
         seen.buttonSideB = new String[]{"E10", "F10"};
         seen.resistorHoles = new String[]{"I10", "G15"};
         VisionObservation.Outcome outcome = VisionObservation.evaluate(button, board, seen);
+
         // Button side B shares column 10 (F-J) with the resistor lead in I10.
         assertTrue(has(outcome.evaluation.satisfied, "required_button_resistor"));
         assertTrue(has(outcome.evaluation.missing, "required_power"));
     }
 
-    @Test public void wiringWithoutLedAndButtonHolesIsNeitherDoneNorWrong() {
+    @Test
+    public void wiringWithoutLedAndButtonHolesIsNeitherDoneNorWrong() {
         // The app leaves out the estimated LED and button holes, even with everything else seen.
         VisionObservation.Seen seen = new VisionObservation.Seen();
         seen.resistorHoles = new String[]{"I10", "G15"};
@@ -89,26 +98,31 @@ public class VisionObservationTest {
         assertEquals(false, outcome.evaluation.complete);
     }
 
-    @Test public void onePartCannotStandInForSeveralOfTheSameType() {
+    @Test
+    public void onePartCannotStandInForSeveralOfTheSameType() {
         VisionObservation.Seen seen = new VisionObservation.Seen();
         seen.resistorHoles = new String[]{"I10", "G15"};
         seen.ledHoles = new String[]{"A26", "A27"};
         seen.buttonSideA = new String[]{"E8", "F8"};
         seen.buttonSideB = new String[]{"E10", "F10"};
+
         for (String id : new String[]{"arduino-dino-game", "arduino-ultrasonic-radar"}) {
             CircuitDefinition scenario = CircuitCatalog.find(id);
             VisionObservation.Outcome outcome = VisionObservation.evaluate(scenario, board, seen);
+
             assertEquals(id, 0, outcome.evaluation.satisfied.size());
             assertEquals(id, 0, outcome.evaluation.incorrect.size());
             assertEquals(id, scenario.referenceNets.size(), outcome.evaluation.unknown.size());
         }
     }
 
-    @Test public void supplyWithoutJumperIsStillMissing() {
+    @Test
+    public void supplyWithoutJumperIsStillMissing() {
         VisionObservation.Seen seen = new VisionObservation.Seen();
         seen.resistorHoles = new String[]{"I10", "G15"};
         seen.positiveRailHole = "RJ2:3";
         seen.groundRailHole = "RJ1:3";
+
         VisionObservation.Outcome outcome = VisionObservation.evaluate(circuit, board, seen);
         assertTrue(has(outcome.evaluation.missing, "required_power"));
     }

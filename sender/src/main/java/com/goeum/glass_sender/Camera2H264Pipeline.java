@@ -109,7 +109,8 @@ public final class Camera2H264Pipeline implements Closeable {
         cameraHandler = new Handler(cameraThread.getLooper());
 
         encoder = new SurfaceH264Encoder(width, height, frameRate, bitRate, listener);
-        imageReader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 2);
+        // Small preview: a full-size YUV output beside the encoder slows the camera at 1920x1440.
+        imageReader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2);
         imageReader.setOnImageAvailableListener(this::handlePreviewImage, cameraHandler);
 
         CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
@@ -124,6 +125,8 @@ public final class Camera2H264Pipeline implements Closeable {
 
         verifySize(characteristics);
         activeArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        Log.i(TAG, "Sensor active array: " + activeArray + ", stream " + width + "x" + height
+                + " at " + bitRate / 1000 + " kbps");
 
         Range<Integer> fpsRange = chooseFpsRange(characteristics);
         autoFocusMode = chooseAutoFocusMode(characteristics);
@@ -547,8 +550,9 @@ public final class Camera2H264Pipeline implements Closeable {
             byte[] nv21 = yuv420ToNv21(image);
             ByteArrayOutputStream output = new ByteArrayOutputStream();
 
-            boolean compressed = new YuvImage(nv21, ImageFormat.NV21, width, height, null)
-                    .compressToJpeg(new Rect(0, 0, width, height), previewJpegQuality, output);
+            int w = image.getWidth(), h = image.getHeight();
+            boolean compressed = new YuvImage(nv21, ImageFormat.NV21, w, h, null)
+                    .compressToJpeg(new Rect(0, 0, w, h), previewJpegQuality, output);
 
             if (compressed && previewListener != null) {
                 previewListener.onPreviewJpeg(output.toByteArray());

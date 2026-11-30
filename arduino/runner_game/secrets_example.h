@@ -1,4 +1,4 @@
-// Copy this file to secrets.h (which git ignores) and fill it in. Without secrets.h the game
+// Copy this file to secrets.h and fill it in. Without secrets.h the game
 // still runs; the wiring self-check then goes out over USB only.
 #define WIFI_SSID "your network name"
 #define WIFI_PASS "your network password"

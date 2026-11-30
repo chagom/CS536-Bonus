@@ -14,16 +14,22 @@ public class JumperWireDetectorTest {
     @Test
     public void wobblingEndsAreOneWire() {
         // Seen on x3pro-runner-05: one black jumper read as J14-RJ1:11, then J15-RJ2:10.
-        assertTrue(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"), wire("J15", "RJ2:10", "black")));
-        assertTrue(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"), wire("RJ1:12", "I14", "black")));
+        assertTrue(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"),
+                wire("J15", "RJ2:10", "black")));
+        assertTrue(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"),
+                wire("RJ1:12", "I14", "black")));
     }
 
     @Test
     public void differentWiresStayApart() {
-        assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"), wire("J14", "RJ1:11", "red")));
-        assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"), wire("J17", "RJ1:11", "black")));
-        assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"), wire("J14", "RA1:11", "black")));
-        assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"), wire("J14", "I11", "black")));
+        assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"),
+                wire("J14", "RJ1:11", "red")));
+        assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"),
+                wire("J17", "RJ1:11", "black")));
+        assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"),
+                wire("J14", "RA1:11", "black")));
+        assertFalse(JumperWireDetector.sameWire(wire("J14", "RJ1:11", "black"),
+                wire("J14", "I11", "black")));
     }
 
     @Test

@@ -7,7 +7,9 @@ import org.junit.Test;
 public class SpeechEndpointerTest {
     private static SpeechEndpointer.State feed(SpeechEndpointer e, double rms, int frames) {
         SpeechEndpointer.State s = null;
+
         for (int i = 0; i < frames; i++) s = e.feed(rms, 20);
+
         return s;
     }
 
@@ -32,7 +34,9 @@ public class SpeechEndpointerTest {
         // A loud room rises slowly; the floor follows it, so it never reads as speech.
         SpeechEndpointer e = new SpeechEndpointer(3000, 800, 8000);
         SpeechEndpointer.State s = null;
+
         for (int i = 0; i < 150; i++) s = e.feed(800 + i * 2, 20);
+
         assertEquals(SpeechEndpointer.State.NO_SPEECH, s);
     }
 

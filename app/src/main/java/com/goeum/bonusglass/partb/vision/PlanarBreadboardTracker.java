@@ -33,7 +33,10 @@ public final class PlanarBreadboardTracker {
     private static final float JITTER_NEW_WEIGHT = .4f;
     private static final float MOTION_NEW_WEIGHT = .75f;
 
-    private static final int MAX_OUTLINE_MISSES = 6;   // blurred frames lose the row pattern
+    // Across the board: 1.95 x the 9 pitches of rows A-J, about 1.2x that in hole spacings
+    // (measured). Standing, the row fit at times locks onto half of it.
+    private static final float OUTLINE_ACROSS_SPACINGS = 1.95f * 9 * 1.2f;
+    private static final float OUTLINE_ACROSS_SLACK = .3f;
     private static final int MAX_HELD_SAMPLES = 40;   // about 10 s with the board covered
     private static final float MAX_SIZE_JUMP = .12f;   // a sudden size change means partly covered
     private static final int SIZE_CHANGE_CONFIRMATIONS = 3, SIZE_CHANGE_WINDOW = 6;
@@ -44,7 +47,8 @@ public final class PlanarBreadboardTracker {
 
     private float[] stableCorners;   // null while not tracking
     private float[] stableOutline;
-    private int outlineMisses;
+    private float[] outlineFound;   // the last outline found, and the hole quad's center then
+    private float[] holesAtOutline;
     private int heldSamples;
 
     private int consecutiveFailures;
@@ -128,20 +132,22 @@ public final class PlanarBreadboardTracker {
         }
 
         stableCorners = smooth(stableCorners, candidate.corners, candidate.spacing);
-
-        if (candidate.outline != null) {
-            stableOutline = smooth(stableOutline, candidate.outline, candidate.spacing);
-            outlineMisses = 0;
-        } else if (++outlineMisses > MAX_OUTLINE_MISSES) {
-            stableOutline = null;
-        }
-
         double[] homography = Quad.homography(stableCorners);
 
         if (homography == null) {
             stableCorners = null;
             consecutiveFailures = FAILURES_BEFORE_LOST;
             return failure(State.LOST, 0f, started, "singular homography");
+        }
+
+        // Standing, most frames miss the row pattern: move the last outline with the holes
+        // (not their size, which flickers), so it neither freezes nor shrinks to the holes.
+        if (candidate.outline != null) {
+            stableOutline = smooth(carriedOutline(), candidate.outline, candidate.spacing);
+            outlineFound = stableOutline.clone();
+            holesAtOutline = Quad.center(stableCorners);
+        } else if (outlineFound != null) {
+            stableOutline = carriedOutline();
         }
 
         return result(tracking ? State.TRACKING : State.DETECTED, candidate.confidence,
@@ -178,6 +184,24 @@ public final class PlanarBreadboardTracker {
 
         int holeCount = cluster.points.size();
         float areaRatio = Quad.area(corners);
+        float[] outlineCorners = outline.corners;
+        String outlineReason = outline.reason;
+
+        if (outlineCorners != null) {
+            float[] px = outlineCorners.clone();
+
+            for (int i = 0; i < 8; i += 2) {
+                px[i] *= width;
+                px[i + 1] *= height;
+            }
+
+            float across = Quad.sides(px)[1] / (float) cluster.spacing / OUTLINE_ACROSS_SPACINGS;
+
+            if (Math.abs(across - 1) > OUTLINE_ACROSS_SLACK) outlineCorners = null;
+
+            outlineReason = String.format(Locale.US, "%s across=%.2f",
+                    outlineCorners == null ? "rejected" : "ok", across);
+        }
         float[] side = Quad.sides(corners);
         float aspect = side[0] / Math.max(.001f, side[1]);
 
@@ -205,12 +229,12 @@ public final class PlanarBreadboardTracker {
 
         String detail = String.format(Locale.US,
                 "holes=%d spacing=%.1f cv=%.2f area=%.3f outline=%s",
-                holeCount, cluster.spacing, cluster.spacingCv, areaRatio, outline.reason);
+                holeCount, cluster.spacing, cluster.spacingCv, areaRatio, outlineReason);
 
-        boolean complete = outline.corners != null && holeCount >= COMPLETE_BOARD_HOLES
+        boolean complete = outlineCorners != null && holeCount >= COMPLETE_BOARD_HOLES
                 && cluster.spacingCv <= COMPLETE_BOARD_MAX_CV;
 
-        return new Candidate(corners, outline.corners, normalized(cluster.points, width, height),
+        return new Candidate(corners, outlineCorners, normalized(cluster.points, width, height),
                 confidence,
                 detail, (float) (cluster.spacing / width), complete);
     }
@@ -218,6 +242,16 @@ public final class PlanarBreadboardTracker {
     private void forgetPose() {
         stableCorners = null;
         stableOutline = null;
+        outlineFound = null;
+    }
+
+    private float[] carriedOutline() {
+        if (outlineFound == null) return null;
+
+        float[] center = Quad.center(stableCorners), outline = outlineFound.clone();
+        Quad.translate(outline, new float[]{center[0] - holesAtOutline[0],
+                center[1] - holesAtOutline[1]});
+        return outline;
     }
 
     /** Moves the last pose by the head motion. @return its homography, or null */

@@ -48,6 +48,7 @@ import com.goeum.bonusglass.partb.vision.BoardActivityMeter;
 import com.goeum.bonusglass.partb.vision.BoardAnchor;
 import com.goeum.bonusglass.partb.calibration.DisplayCalibration;
 import com.goeum.bonusglass.partb.vision.AutoZoom;
+import com.goeum.bonusglass.partb.vision.BoardBody;
 import com.goeum.bonusglass.partb.transport.GlassesDisplayClient;
 import com.goeum.bonusglass.partb.circuit.CircuitCatalog;
 import com.goeum.bonusglass.partb.circuit.CircuitDefinition;
@@ -471,7 +472,6 @@ public class MainActivity extends AppCompatActivity {
     // frames are analyzed about every 0.6 s
     private static final long CALIBRATION_SAMPLE_WINDOW_MS = 1500L;
     private static final long CALIBRATION_LAG_MS = 500L;
-    private static final double MAX_NUDGE = .35;
 
     private volatile GlassesDisplayClient glassesDisplay;
 
@@ -1253,7 +1253,7 @@ public class MainActivity extends AppCompatActivity {
                             && (zoom == null || !zoom.settling(SystemClock.elapsedRealtime()))) {
                         lastFrameAtMs = SystemClock.elapsedRealtime();
                         BoardTrackingResult result = boardTracker.analyze(sample);
-                        followBoard(zoom, result);
+                        followBoard(zoom, result, sample);
 
                         boolean baselineCaptured = false;
                         ResistorDetectionResult resistorResult = null;
@@ -2586,32 +2586,16 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (calibrationEye == NUDGE) {
-            double[][] next = new double[2][2];
-
+            // Shift only, however far: standing, the 5 points are too close together to fit.
+            // Only the eye(s) that showed the cross.
             for (int eye = 0; eye < 2; eye++) {
-                if (sensorCalibrations[eye] == null) continue;
+                if (sensorCalibrations[eye] == null || overlayEye.equals(EYE_NAMES[1 - eye]))
+                    continue;
 
                 float[] seen = sensorCalibrations[eye].map(sumX / count, sumY / count);
-                next[eye][0] = .5 - seen[0];
-                next[eye][1] = .5 - seen[1];
-
-                if (!overlayEye.equals(EYE_NAMES[1 - eye]) &&
-                        Math.hypot(next[eye][0], next[eye][1]) > MAX_NUDGE) {
-                    // Too far off to patch: go straight on to the full alignment.
-                    narrator.speak("nudge-full",
-                            "That's quite far off, so let's do the full alignment.", true);
-
-                    calibrationEye = overlayEye.equals("right") ? 1 : 0;
-                    calibrationTarget = 0;
-                    calibrationCamera.clear();
-                    calibrationDisplay.clear();
-
-                    showCalibrationTarget();
-                    return;
-                }
+                nudges[eye][0] = .5 - seen[0];
+                nudges[eye][1] = .5 - seen[1];
             }
-
-            for (int eye = 0; eye < 2; eye++) nudges[eye] = next[eye];
 
             Log.i("GlassesCalibration",
                     String.format(Locale.US, "nudge left %.3f,%.3f right %.3f,%.3f",
@@ -2835,11 +2819,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** Runs on the tracking thread with every analyzed frame. */
-    private void followBoard(AutoZoom zoom, BoardTrackingResult result) {
+    private void followBoard(AutoZoom zoom, BoardTrackingResult result, Bitmap frame) {
         if (zoom == null || calibrationEye >= 0) return;
 
-        float[] board = result.hasReliablePose() ? result.outlineOrBoard() : null;
-        double[] next = zoom.update(board, SystemClock.elapsedRealtime());
+        // A pose held while hands cover the board still counts as seen.
+        float[] board = result.hasDisplayPose() ? result.outlineOrBoard() : null;
+        boolean grid = board != null;
+
+        // Too far for a hole grid: close in on the dense dots, a step at a time.
+        if (!grid) board = BoardBody.find(frame);
+
+        double[] next = zoom.update(board, grid, SystemClock.elapsedRealtime());
 
         if (next == null) return;
 
@@ -2852,7 +2842,7 @@ public class MainActivity extends AppCompatActivity {
 
         String query = cameraQuery(next);
         Log.i("AutoZoom", String.format(Locale.US, "%s (board %s)", query,
-                board == null ? "lost" : "seen"));
+                board == null ? "lost" : grid ? "seen" : "body"));
         String url = cameraControlUrl;
         new Thread(() -> {
             try {

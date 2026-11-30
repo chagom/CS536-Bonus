@@ -59,7 +59,7 @@ HTTP/3 first, VM to phone, 5 runs each protocol taking turns (Part C `tr-*` sets
 
 No gain anywhere, and slower to start, so I dropped it and changed the codec instead.
 
-5G uplink A/B on 2026-11-30 (school hallway, 1–2 bars, all runs on 5G; medians over the last
+5G uplink A/B on 2026-11-30 (STEW 3rd-floor hallway, 1–2 bars, all runs on 5G; medians over the last
 50 s of each run):
 
 | | H.264 (8 Mbps clip) | H.265 (4.8 Mbps clip) |

@@ -48,8 +48,8 @@ python3 Bonus-PartC/run_live.py l2 --where site
 ```
 
 For L2 the glasses need the cable once to open the Wi-Fi Direct group, and the script tells you
-when to unplug them. I did L2 wearing the glasses at the demo site, and L1 at home with the
-glasses on a desk. USB has no radio, so where you run L1 doesn't matter much.
+when to unplug them. I did L2 wearing the glasses at the demo site (BRNG 2280), and L1 at home
+with the glasses on a desk. USB has no radio, so where you run L1 doesn't matter much.
 
 ## Results
 
@@ -88,7 +88,7 @@ first 10 s is connecting); means, RTT is the median:
 HTTP/3 vs HTTP/1.1 changed nothing useful: on 5G 15.4 vs 17.6 fps and 568 vs 193 ms to the
 first packet. The real glasses, 10 runs each:
 
-| | L1 USB (home) | L2 Wi-Fi Direct (demo site) |
+| | L1 USB (home) | L2 Wi-Fi Direct (BRNG 2280) |
 |---|---|---|
 | fps / Mbps | 29.6 / 7.88 | 29.4 / 7.78 |
 | Stalls | 0 | 4.6 |

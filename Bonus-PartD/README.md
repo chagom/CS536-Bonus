@@ -79,3 +79,5 @@ Vision on re-encoded frames (320 frames):
 | H.265 | 4.9 Mbps | 98.1% | 97.8% |
 | H.264 | 2.2 Mbps | 84.4% | 77.2% |
 | H.265 | 2.8 Mbps | 96.2% | 95.6% |
+
+![Vision by codec and bitrate](../docs/images/codec-vision.svg)

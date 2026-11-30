@@ -95,3 +95,5 @@ first packet. The real glasses, 10 runs each:
 | Frames dropped by the glasses | 0.6 | 7.2 |
 
 So the downlink is fine everywhere, and the 5G uplink is the bottleneck.
+
+![Uplink, PAL3.0 vs 5G](../docs/images/uplink-5g.svg)

@@ -12,6 +12,10 @@ building, and draws hints back in the glasses. A small server on the laptop call
 for the last hint step and for your questions. The demo circuit is a little Arduino runner game
 on an OLED with two buttons.
 
+<img src="docs/images/phone-tracking.jpg" width="420" alt="The phone tracking the breadboard">
+
+*The phone tracking the board: green is the board outline, yellow is a hint box.*
+
 This was a CS536 project, so a lot of it is about the network: how the video gets from the
 glasses to the phone and what each network does to it.
 

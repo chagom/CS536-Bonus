@@ -59,8 +59,8 @@ is the AI telling you exactly what to move.
 | Where | Board found | Hole grid fitted |
 |---|---|---|
 | Seated at home, close (recorded sets) | 97–100% | 97–99% |
-| Standing at the demo site, auto zoom on | 59% | 28% |
-| Standing at the demo site, auto zoom off | – | 0% |
+| Standing at the demo site (BRNG 2280), auto zoom on | 59% | 28% |
+| Standing at BRNG 2280, auto zoom off | – | 0% |
 
 Standing, the board is small in the camera view, so auto zoom matters. Wire colors were still
 misread under the classroom light.

@@ -22,38 +22,32 @@ plugged in. Use a real data cable for the glasses; a charging-only cable won't s
 python3 tools/start_agent_server.py
 ```
 
-It looks for `OPENAI_API_KEY`, then my Keychain. If there is no key it still starts, but with a
-dummy model that gives fixed answers, so you can run everything without a key.
+It looks for `OPENAI_API_KEY`, then my Keychain. If there is no key it still starts, but with a dummy model that gives fixed answers, so you can run everything without a key.
 
-B-BOT's voice comes from Azure Speech, because it can raise the pitch at the end of a question
-(ElevenLabs is the backup). Set `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`, or store them with
-`python3 tools/store_agent_keys.py`. Without them the phone's own text-to-speech reads the lines,
-just flatter.
+B-BOT's voice comes from Azure Speech, because it can raise the pitch at the end of a question (ElevenLabs is the backup). Set `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`, or store them with
+`python3 tools/store_agent_keys.py`. Without them the phone's own text-to-speech reads the lines, just flatter.
 
 ## Run it
 
-Campus Wi-Fi doesn't let the glasses and the phone talk to each other, so the glasses open a
-Wi-Fi Direct group and the phone joins it. Keep the phone on USB:
+PAL 3.0 (campus WiFi) doesn't let the glasses and the phone talk to each other, so the glasses open a Wi-Fi Direct group and the phone joins it. Keep the phone on USB:
 
 ```bash
 adb -s ZT4228FMNW reverse tcp:8095 tcp:8095
 python3 Bonus-PartC/run_trials.py demo --network p2p --demo on --zoom on --circuit arduino-dino-game --assistant http://127.0.0.1:8095 --runs 1 --seconds 600
 ```
 
-If Wi-Fi Direct gives you trouble, `--network usb` works too (both devices on USB). The live
-numbers are at `http://127.0.0.1:8090` after `adb -s ZT4228FMNW forward tcp:8090 tcp:8090`.
+If Wi-Fi Direct gives you trouble, `--network usb` works too (both devices on USB). The live numbers are at `http://127.0.0.1:8090` after `adb -s ZT4228FMNW forward tcp:8090 tcp:8090`.
+
+## Demo Video: [from fresh build to AI hints in the glasses](https://youtu.be/D9bDtBY8HpE)
 
 ## Alignment
 
-The green box only lines up with the board if the display is aligned. Tap **Align**, put the
-yellow cross on the middle of the board and press OK. Holding **Align** does the full 5-point
-alignment, but do that sitting down; standing, it came out worse. To go back to my last good
-alignment: `python3 tools/restore_calibration.py`.
+The green box only lines up with the board if the display is aligned. Tap **Align**, put the yellow cross on the middle of the board and press OK. Holding **Align** does the full 5-point
+alignment, but do that sitting down; standing, it came out worse. To go back to my last good alignment: `python3 tools/restore_calibration.py`.
 
 ## What to try
 
-Plug a wire into the wrong hole and take your hands off the board. After 15 s it asks a
-question, then every 10 s it gets more specific (a rough box, a tighter box), and the last step
+Plug a wire into the wrong hole and take your hands off the board. After 15 s it asks a question, then every 10 s it gets more specific (a rough box, a tighter box), and the last step
 is the AI telling you exactly what to move.
 
 ## Results

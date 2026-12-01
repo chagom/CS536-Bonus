@@ -1,10 +1,13 @@
 """Puts back the right-eye alignment from before the failed standing fit on 2026-11-28
-(rms 0.233), with right nudge 0 and left nudge -0.370,-0.023. Phone on USB; closes the app."""
+(rms 0.233), with right nudge 0 and left nudge -0.370,-0.023. Phone on USB (PHONE, default
+ZT4228FMNW); closes the app."""
+import os
 import re
 import subprocess
 from pathlib import Path
 
 PKG, PREFS = "com.goeum.bonusglass", "shared_prefs/glasses_calibration.xml"
+PHONE = os.environ.get("PHONE", "ZT4228FMNW")
 RIGHT = ("0.1934048917,-5.566958466,3.171679417,11.90594298,0.2326675263,-7.645701867,"
          "0.000000000,0.000000000,1.000000000")
 NUDGES = {
@@ -14,7 +17,7 @@ NUDGES = {
 
 
 def adb(*args, **kw):
-    return subprocess.run(["adb", *args], check=True, capture_output=True, text=True, **kw).stdout
+    return subprocess.run(["adb", "-s", PHONE, *args], check=True, capture_output=True, text=True, **kw).stdout
 
 
 adb("shell", "am", "force-stop", PKG)

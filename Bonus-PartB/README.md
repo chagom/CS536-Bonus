@@ -41,6 +41,10 @@ python3 Bonus-PartC/run_trials.py demo --network p2p --demo on --zoom on --circu
 If Wi-Fi Direct gives you trouble, `--network usb` works too (both devices on USB). The live
 numbers are at `http://127.0.0.1:8090` after `adb -s ZT4228FMNW forward tcp:8090 tcp:8090`.
 
+## Zoom
+
+`--zoom on` lets auto zoom follow the board, which helps standing a meter or so away. Seated with the board close, it kept losing the board as my head moved, so use `--zoom off` and press **Fit**: it fixes the camera to the part of the view the glasses screen covers. Then look at the board through the glasses screen. The demo video was recorded this way, seated at home.
+
 ## Alignment
 
 The green box only lines up with the board if the display is aligned. Tap **Align**, put the

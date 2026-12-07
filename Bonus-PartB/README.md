@@ -40,7 +40,7 @@ If Wi-Fi Direct gives you trouble, `--network usb` works too (both devices on US
 
 ## Build Video: [from fresh build to AI hints in the glasses](https://youtu.be/D9bDtBY8HpE)
 
-## Demo Video: Progressive hints in the Dino game with missing wires
+## Demo Video: [Progressive hints in the Dino game with missing wires](https://youtu.be/5wxfa7hEgfo)
 
 ## Zoom
 

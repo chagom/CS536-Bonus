@@ -38,7 +38,9 @@ python3 Bonus-PartC/run_trials.py demo --network p2p --demo on --zoom on --circu
 
 If Wi-Fi Direct gives you trouble, `--network usb` works too (both devices on USB). The live numbers are at `http://127.0.0.1:8090` after `adb -s ZT4228FMNW forward tcp:8090 tcp:8090`.
 
-## Demo Video: [from fresh build to AI hints in the glasses](https://youtu.be/D9bDtBY8HpE)
+## Build Video: [from fresh build to AI hints in the glasses](https://youtu.be/D9bDtBY8HpE)
+
+## Demo Video: Progressive hints in the Dino game with missing wires
 
 ## Zoom
 

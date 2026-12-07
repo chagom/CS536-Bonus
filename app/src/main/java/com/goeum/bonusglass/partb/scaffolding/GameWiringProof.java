@@ -23,7 +23,7 @@ public final class GameWiringProof {
         return nets;
     }
 
-    public static Set<String> provenNets(boolean displayAnswers, boolean buttonsPass) {
+    public static Set<String> provenNets(boolean displayAnswers, boolean jump, boolean crouch) {
         Set<String> nets = new HashSet<>();
 
         if (displayAnswers) {
@@ -32,13 +32,12 @@ public final class GameWiringProof {
             nets.add("dino_scl");
         }
 
-        if (buttonsPass) {
-            nets.add("dino_jump");
-            nets.add("dino_crouch");
-        }
+        if (jump) nets.add("dino_jump");
+
+        if (crouch) nets.add("dino_crouch");
 
         // Ground is shared: it takes the display and both buttons working to show all of it.
-        if (displayAnswers && buttonsPass) nets.add("dino_ground");
+        if (displayAnswers && jump && crouch) nets.add("dino_ground");
 
         return nets;
     }

@@ -28,8 +28,11 @@ import time
 
 log = logging.getLogger("agent_server")
 
-# Seconds without a STATUS line before the board counts as unplugged or unpowered.
-STALE_SECONDS = 3.0
+# Seconds without a STATUS line before the board counts as unplugged or unpowered. A display
+# without power holds the I2C bus, and each search for it then takes about 9 s.
+STALE_SECONDS = 20.0
+# A search for the display slower than this means the bus is held, not just unanswered.
+SLOW_SEARCH = 3.0
 # How long a press stays worth mentioning.
 PRESS_MEMORY_SECONDS = 30.0
 # The same press can arrive twice, over USB and over Wi-Fi, and a contact can bounce.
@@ -43,6 +46,7 @@ class ArduinoLink:
         self.port = port
         self.lock = threading.Lock()
         self.last_status_at = None
+        self.status_gap = None    # seconds between the last two STATUS lines
         self.oled = None          # "0x3C", "none", or None before the first STATUS
         self.presses = []         # (time, "pin2" or "pin12", running id)
         self.press_count = 0
@@ -131,6 +135,8 @@ class ArduinoLink:
             if line.startswith("STATUS "):
                 fields = dict(part.split("=", 1) for part in line.split()[1:] if "=" in part)
                 self.oled = fields.get("oled")
+                if self.last_status_at is not None:
+                    self.status_gap = now - self.last_status_at
                 self.last_status_at = now
             elif line.startswith("PRESS "):
                 pin = line.split()[1]
@@ -164,7 +170,14 @@ class ArduinoLink:
                 return ("Arduino self-check (USB): no report for {:.0f} s, so the Arduino is "
                         "unplugged or unpowered".format(now - self.last_status_at))
             parts = []
-            if self.oled == "none":
+            if self.oled == "none" and self.status_gap is not None and self.status_gap < SLOW_SEARCH:
+                parts.append("the display does NOT answer on I2C, but the bus is free, so the "
+                             "display has power: its SDA or SCK wire is missing or loose")
+            elif self.oled == "none" and self.status_gap is not None:
+                parts.append("the display does NOT answer on I2C and holds the bus (each search "
+                             "takes {:.0f} s): the display has no power (VDD or GND wire out), "
+                             "or SDA and SCK are swapped".format(self.status_gap))
+            elif self.oled == "none":
                 parts.append("the display does NOT answer on I2C (SDA/SCL swapped or loose, "
                              "or the display has no power or ground)")
             elif self.oled:

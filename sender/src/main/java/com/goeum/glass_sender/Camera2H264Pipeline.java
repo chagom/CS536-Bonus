@@ -8,9 +8,11 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.Range;
 import android.util.Size;
@@ -59,13 +61,28 @@ public final class Camera2H264Pipeline implements Closeable {
     // Digital zoom: the part of the sensor sent as video and stills (null = whole sensor).
     private Rect activeArray;
     private Rect cropRegion;
-    // Logging only: counts the frames the camera delivers for the stream.
+    private int cropGeneration;
+    // Sensor time (us) of the first frame with the newest crop; the encoder keeps it as pts.
+    private volatile long cropAppliedUs = -1;
+    // Counts the frames the camera delivers and notes when a new crop takes effect.
     private final CameraCaptureSession.CaptureCallback frameCounter =
             new CameraCaptureSession.CaptureCallback() {
         @Override
         public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request,
                                        TotalCaptureResult result) {
             StreamStats.cameraFrame();
+            Long sensorNs = result.get(CaptureResult.SENSOR_TIMESTAMP);
+
+            if (cropAppliedUs < 0 && sensorNs != null
+                    && Integer.valueOf(cropGeneration).equals(request.getTag())) {
+                // The sensor counts sleep time (boot clock); encoder pts do not (monotonic).
+                long boot = SystemClock.elapsedRealtimeNanos(), mono = System.nanoTime();
+
+                if (Math.abs(sensorNs - boot) < Math.abs(sensorNs - mono))
+                    sensorNs -= boot - mono;
+
+                cropAppliedUs = sensorNs / 1000;
+            }
         }
     };
     private CaptureRequest.Builder repeatingRequest;
@@ -282,6 +299,7 @@ public final class Camera2H264Pipeline implements Closeable {
 
         if (handler == null) return;
 
+        cropAppliedUs = -1;
         handler.post(() -> {
             Rect array = activeArray;
 
@@ -310,11 +328,21 @@ public final class Camera2H264Pipeline implements Closeable {
             try {
                 request.set(CaptureRequest.SCALER_CROP_REGION,
                         cropRegion != null ? cropRegion : array);
+                request.setTag(++cropGeneration);
                 session.setRepeatingRequest(request.build(), frameCounter, handler);
             } catch (Exception error) {
                 Log.e(TAG, "Unable to apply crop region", error);
             }
         });
+    }
+
+    /** Sensor time (us) of the first frame with the last crop; waits, -1 if it never came. */
+    public long cropAppliedUs(long timeoutMs) throws InterruptedException {
+        long end = System.currentTimeMillis() + timeoutMs;
+
+        while (cropAppliedUs < 0 && System.currentTimeMillis() < end) Thread.sleep(10);
+
+        return cropAppliedUs;
     }
 
     /** Largest JPEG size with the stream's aspect ratio, so stream coordinates map onto it. */

@@ -12,8 +12,10 @@ import subprocess
 import sys
 import time
 import urllib.request
+from xml.sax.saxutils import escape
 
-GLASSES = "A06B4A94816B563"
+# GLASSES = "A06B4A94816B563"
+GLASSES = os.environ.get("GLASSES", "A06B4A94816B563")  # GLASSES=YM00DEC8P06379 for the Air2
 APP = "com.goeum.bonusglass"
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -23,9 +25,8 @@ def adb(*args, serial=None, check=False):
     return subprocess.run(cmd, capture_output=True, text=True, check=check).stdout
 
 
-def say(text):
+def say(text):   # printed only: a spoken line would reach the room through HDMI
     print(">", text, flush=True)
-    subprocess.run(["say", "-v", "Samantha", text], check=False)
 
 
 def glasses_plugged():
@@ -288,6 +289,8 @@ def main():
     parser.add_argument("--bitrate", help="bit/s, or default")
     parser.add_argument("--demo", choices=["on", "off"], default="off", help="faster hint ladder")
     parser.add_argument("--screen", action="store_true", help="record the phone screen")
+    parser.add_argument("--home", action="store_true",
+                        help="open the app's home screen; tap through setup on the phone")
     parser.add_argument("--clip", default="recordings/x3pro-controlled-01-clip060-120.h264stream")
     args = parser.parse_args()
 
@@ -349,8 +352,12 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     first = 1 + sum(1 for name in os.listdir(out_dir) if name.endswith(".csv"))
     endpoint = args.url if args.network == "remote" else f"http://{host}:8081/h264"
+    # With --home the setup screen fills its fields from here, so the real server goes in.
+    code = os.environ.get("AGENT_ACCESS_CODE", "") if args.home else ""
+    server = args.assistant if args.home and args.assistant else "http://127.0.0.1:9"
     prefs = (f'<map><string name="endpoint">{endpoint}</string>'
-             '<string name="assistant_server">http://127.0.0.1:9</string></map>')
+             f'<string name="assistant_server">{escape(server)}</string>'
+             f'<string name="assistant_code">{escape(code)}</string></map>')
 
     for run in range(first, first + args.runs):
         adb("shell", "am", "force-stop", APP, serial=phone)
@@ -370,18 +377,26 @@ def main():
 
         say(f"Run {run}. Look at the board.")
         started = time.time()
-        adb(
-            "shell", "am", "start", "-n", f"{APP}/.MainActivity", "--es", "assembly.circuit_id",
-            args.circuit, "--es", "assembly.input_mode", "x3_pro", "--es", "assembly.condition",
-            args.condition, "--es", "assembly.auto_zoom", args.zoom, "--ez", "disable_vision",
-            str(args.cv == "off").lower(),
-            *(["--es", "assembly.stream_code", os.environ["REPLAY_ACCESS_CODE"]]
-              if args.network == "remote" else []),
-            *([
-                "--es", "assembly.assistant_server", args.assistant, "--es",
-                "assembly.assistant_code",
-                os.environ.get("AGENT_ACCESS_CODE", "")
-            ] if args.assistant else []), serial=phone)
+
+        if args.home:
+            adb("shell", "am", "start", "--activity-clear-task", "-n", f"{APP}/.ui.HomeActivity",
+                serial=phone)
+            say("Home screen: Start, pick the circuit, choose RayNeo X3 Pro live video.")
+        else:
+            adb(
+                # A fresh task: otherwise Android may relaunch the last run's intent from Recents.
+                "shell", "am", "start", "--activity-clear-task", "-n", f"{APP}/.MainActivity",
+                "--es", "assembly.circuit_id",
+                args.circuit, "--es", "assembly.input_mode", "x3_pro", "--es", "assembly.condition",
+                args.condition, "--es", "assembly.auto_zoom", args.zoom, "--ez", "disable_vision",
+                str(args.cv == "off").lower(),
+                *(["--es", "assembly.stream_code", os.environ["REPLAY_ACCESS_CODE"]]
+                  if args.network == "remote" else []),
+                *(["--es", "assembly.assistant_server", args.assistant] if args.assistant else []),
+                # An empty argument vanishes in adb shell and breaks am start: send only a real code.
+                *(["--es", "assembly.assistant_code", os.environ["AGENT_ACCESS_CODE"]]
+                  if args.assistant and os.environ.get("AGENT_ACCESS_CODE") else []), serial=phone)
+
         screen = subprocess.Popen([
             "adb", "-s", phone, "shell", "screenrecord", "--time-limit",
             str(min(args.seconds, 180)), "/sdcard/Movies/bg-run.mp4"

@@ -10,10 +10,16 @@ public final class AutoZoom {
     static final double FILL = .5;
 
     // Past ~3.2 the video only upsamples, but the encoder still spends its bits on the board.
-    static final double MAX_ZOOM = 4.5;
+    static final double MAX_ZOOM = 3.2;
+    static final double UP = .1;
     static final double STEP = 1.2;   // one change narrows or widens the window at most this much
-    static final double RESIZE = 1.1, RECENTER = .15;   // smaller changes are ignored
+    static final double RESIZE = 1.15, RECENTER = .25;   // smaller changes are ignored
     static final int STEADY_FRAMES = 3;
+    static final long HOLD_MS = 3000;   // a window stays at least this long, so eyes can follow
+    // A board filling this share of the frame, not near an edge, keeps the window as it is.
+    static final double KEEP_MIN = .3, KEEP_MAX = .8, KEEP_EDGE = .1;
+
+    private volatile boolean handsOn;
     static final long LOST_MS = 2000;
     static final long CONFIRM_MS = 6000;   // zoomed in on a guess this long without the grid
     static final long BACKOFF_MS = 3000;   // no closing in this long after stepping back
@@ -24,6 +30,7 @@ public final class AutoZoom {
     private int steady;
     private long lastSeenMs = -1, lastConfirmedMs = -1, backedOffMs = Long.MIN_VALUE / 2;
     private long changedMs = Long.MIN_VALUE / 2;
+    private volatile boolean locked;
 
     public AutoZoom(double[] base) {
         this.base = base.clone();
@@ -42,6 +49,35 @@ public final class AutoZoom {
         return same(window, base);
     }
 
+    /** Hands on the board: keep the window, so the view does not move under them. */
+    public void setHandsOn(boolean handsOn) {
+        this.handsOn = handsOn;
+    }
+
+    public boolean locked() {
+        return locked;
+    }
+
+    /** Frames the board in one jump and stays there until {@link #unlock}. */
+    public double[] lock(float[] corners, long nowMs) {
+        double[] wanted = wanted(corners);
+        double size = wanted[2];
+        locked = true;
+        return change(new double[]{clamp(wanted[0], size / 2, 1 - size / 2),
+                clamp(wanted[1], size / 2, 1 - size / 2), size}, nowMs);
+    }
+
+    /** Back to the base window; following, if on, starts again from there. */
+    public double[] unlock(long nowMs) {
+        locked = false;
+        return change(base.clone(), nowMs);
+    }
+
+    /** The new window is on screen: the time spent waiting for it is not time lost. */
+    public void shown(long nowMs) {
+        if (lastSeenMs >= 0) lastSeenMs = Math.max(lastSeenMs, nowMs);
+    }
+
     /** True right after a change, while the camera may still send the old window. */
     public boolean settling(long nowMs) {
         return nowMs - changedMs < SETTLE_MS;
@@ -58,7 +94,7 @@ public final class AutoZoom {
      * @return the window to apply, or null
      */
     public double[] update(float[] corners, boolean confirmed, long nowMs) {
-        if (settling(nowMs)) return null;
+        if (locked || settling(nowMs)) return null;
 
         boolean seen = corners != null && corners.length >= 8;
 
@@ -78,6 +114,11 @@ public final class AutoZoom {
         }
 
         if (!seen) {
+            steady = 0;
+            return null;
+        }
+
+        if (nowMs - changedMs < HOLD_MS || handsOn || framed(corners)) {
             steady = 0;
             return null;
         }
@@ -106,6 +147,24 @@ public final class AutoZoom {
         return change(next, nowMs);
     }
 
+    /** Big enough to read and clear of the frame's edges, at a zoom step already taken. */
+    private boolean framed(float[] corners) {
+        if (atBase()) return false;
+
+        double minX = 1, minY = 1, maxX = 0, maxY = 0;
+
+        for (int i = 0; i + 1 < corners.length; i += 2) {
+            minX = Math.min(minX, corners[i]);
+            maxX = Math.max(maxX, corners[i]);
+            minY = Math.min(minY, corners[i + 1]);
+            maxY = Math.max(maxY, corners[i + 1]);
+        }
+
+        double fill = Math.max(maxX - minX, maxY - minY);
+        return fill >= KEEP_MIN && fill <= KEEP_MAX && minX > KEEP_EDGE && minY > KEEP_EDGE
+                && maxX < 1 - KEEP_EDGE && maxY < 1 - KEEP_EDGE;
+    }
+
     /** The window that would show the board at FILL, on the sensor. */
     private double[] wanted(float[] corners) {
         double minX = 1, minY = 1, maxX = 0, maxY = 0;
@@ -121,7 +180,8 @@ public final class AutoZoom {
         }
 
         double size = clamp(Math.max(maxX - minX, maxY - minY) / FILL, 1 / MAX_ZOOM, base[2]);
-        return new double[]{(minX + maxX) / 2, (minY + maxY) / 2, size};
+        // Room above the board: the display's wires leave over its top edge.
+        return new double[]{(minX + maxX) / 2, (minY + maxY) / 2 - UP * (maxY - minY), size};
     }
 
     /** One level wider, the center moving toward the base's by the same share. */

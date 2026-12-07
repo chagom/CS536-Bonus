@@ -16,6 +16,7 @@ public final class AgentAvatarView extends View {
     private String message = "Ready";
     private long stateStartedMs;
     private String micNote;   // shown under the message
+    private final Confetti confetti = new Confetti();
 
     public void setMicNote(String note) {
         micNote = note;
@@ -27,6 +28,8 @@ public final class AgentAvatarView extends View {
     public AgentAvatarView(Context context, AttributeSet attrs) {super(context, attrs);}
 
     public void showAgent(int level, String message) {
+        if (level >= 4 && this.level != 4) confetti.burst(SystemClock.elapsedRealtime());
+
         this.level = Math.max(0, Math.min(4, level));
         this.message = message == null || message.trim().isEmpty() ? "Ready" : message.trim();
         stateStartedMs = SystemClock.elapsedRealtime();
@@ -38,6 +41,11 @@ public final class AgentAvatarView extends View {
         super.onDraw(canvas);
 
         float w = getWidth(), h = getHeight();
+
+        // Behind B·BOT and its card, so the message stays readable.
+        if (confetti.draw(canvas, paint, w, h, SystemClock.elapsedRealtime()))
+            postInvalidateOnAnimation();
+
         long elapsed = SystemClock.elapsedRealtime() - stateStartedMs;
         float pulse = level == 1 || level == 2
                 ? (float) Math.sin(elapsed / 170.0) : 0f;

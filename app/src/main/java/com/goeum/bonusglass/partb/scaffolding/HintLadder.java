@@ -197,14 +197,26 @@ public final class HintLadder {
         if (problem == null) return null;
 
         boolean dark = problem.startsWith("display");
+        boolean power = problem.startsWith("no power");
         boolean wrong = problem.startsWith("wrong");
         boolean swapped = problem.startsWith("button wires");
+        boolean silent = problem.startsWith("no signal from the");
+        String button = silent && problem.contains("crouch") ? "crouch" : "jump";
 
         switch (level) {
             case 1:
+                if (silent) {
+                    return "The screen works, but your " + button + " press never reached the "
+                            + "Arduino. What carries that press to it?";
+                }
+
                 if (swapped) {
                     return "That press arrived on the other button's pin. Which button did you "
                             + "press?";
+                }
+
+                if (power) {
+                    return "Nothing can turn on yet. Where does the board get its power from?";
                 }
 
                 if (dark) {
@@ -223,7 +235,11 @@ public final class HintLadder {
                 return hasBox ? "How about looking around here?"
                         : "How about checking that part of the circuit again?";
             case 3:
-                String check = swapped ? "Check where each button's signal wire goes"
+                String check = silent ? "Follow the " + button + " button's signal wire to "
+                        + "the Arduino"
+                        : swapped ? "Check where each button's signal wire goes"
+                        : power ? "Run a red wire from the Arduino's 5V and a black wire from GND "
+                        + "to the power rails"
                         : dark ? "Check which wire goes into each display pin"
                         : wrong ? "Check where each wire end goes"
                         : "Check which connection is still empty";

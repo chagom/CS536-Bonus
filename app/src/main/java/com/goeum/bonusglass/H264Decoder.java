@@ -13,6 +13,9 @@ import java.nio.ByteBuffer;
 import android.os.Build;
 
 public final class H264Decoder implements Closeable {
+    /** Glasses time (us) of the frame last sent to the screen. */
+    public volatile long renderedPtsUs = -1;
+
     private static final String TAG = "H264Decoder";
 
     private final MediaCodec decoder;
@@ -138,6 +141,8 @@ public final class H264Decoder implements Closeable {
             }
 
             decoder.releaseOutputBuffer(outputIndex, bufferInfo.size > 0);
+
+            if (bufferInfo.size > 0) renderedPtsUs = bufferInfo.presentationTimeUs;
 
             if ((bufferInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                 return;

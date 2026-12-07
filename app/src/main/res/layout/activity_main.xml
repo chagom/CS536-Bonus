@@ -539,9 +539,9 @@
             android:layout_height="match_parent"
             android:layout_weight="1"
             android:layout_marginStart="6dp"
-            android:text="Labels A"
-            android:tooltipText="Hole labels: tap if A1 is at the wrong corner"
-            app:icon="@android:drawable/ic_menu_rotate" />
+            android:text="Zoom lock"
+            android:tooltipText="Zoom on the board in view and hold; long press flips hole labels"
+            app:icon="@android:drawable/ic_lock_lock" />
     </LinearLayout>
 
     <LinearLayout

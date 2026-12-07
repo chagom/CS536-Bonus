@@ -30,7 +30,9 @@ CS536 project, so a lot of it is about the network: how the video gets from the 
 - `arduino/`: the runner game and its wiring self-check
 - `Bonus-PartC/`, `Bonus-PartD/`, `tools/`: measurement and helper scripts
 
-## Demo Video: [from fresh build to AI hints in the glasses](https://youtu.be/D9bDtBY8HpE)
+## Build Video: [from fresh build to AI hints in the glasses](https://youtu.be/D9bDtBY8HpE)
+
+## Demo Video: [Progressive hints in the Dino game with missing wires](https://youtu.be/5wxfa7hEgfo)
 
 ## Quick start
 

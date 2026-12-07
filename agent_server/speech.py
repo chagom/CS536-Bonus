@@ -22,7 +22,7 @@ log = logging.getLogger("agent_server")
 AZURE_VOICE = os.environ.get("AZURE_SPEECH_VOICE", "en-US-EmmaNeural")  # picked by the user from seven samples
 ELEVENLABS_VOICE = os.environ.get("ELEVENLABS_VOICE_ID", "EXAVITQu4vr4xnSDxMaL")  # "Sarah", a default voice; free plans cannot use library voices over the API
 ELEVENLABS_MODEL = os.environ.get("ELEVENLABS_MODEL", "eleven_flash_v2_5")
-TIMEOUT_SECONDS = 6
+TIMEOUT_SECONDS = 2.0   # short, so a stalled request is retried before the phone gives up (5 s)
 CACHE_LIMIT = 300
 # How far the end of a question rises; Azure neural voices keep it natural up to about this.
 QUESTION_RISE = "+18%"
@@ -102,7 +102,9 @@ class Speech:
         with self.lock:
             if text in self.cache:
                 return self.cache[text], "cache"
-        for name, call in (("azure", self._azure), ("elevenlabs", self._eleven)):
+        # Azure twice: a single stall is common, and the other service speaks in another voice.
+        for name, call in (("azure", self._azure), ("azure", self._azure),
+                           ("elevenlabs", self._eleven)):
             try:
                 started = time.time()
                 audio = call(text)

@@ -492,9 +492,20 @@ public class MainActivity extends AppCompatActivity implements SurfaceHolder.Cal
 
         editor.apply();
         applyCameraView();
-        return String.format(Locale.US, "zoom=%.2f down=%.2f right=%.2f",
+        String reply = String.format(Locale.US, "zoom=%.2f down=%.2f right=%.2f",
                 prefs.getFloat("zoom", 1f), prefs.getFloat("down", 0f),
                 prefs.getFloat("right", 0f));
+        Camera2H264Pipeline pipeline = x3Pipeline;
+
+        // The phone skips frames older than this, so the old window is not mapped as the new.
+        try {
+            long since = pipeline == null ? -1 : pipeline.cropAppliedUs(1000);
+            if (since >= 0) reply += " since_us=" + since;
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+
+        return reply;
     }
 
     private void applyCameraView() {

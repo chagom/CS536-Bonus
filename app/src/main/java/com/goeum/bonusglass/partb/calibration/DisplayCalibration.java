@@ -145,6 +145,18 @@ public final class DisplayCalibration {
                 window[1] - window[2] / 2);
     }
 
+    /** Display output scaled by s about (cx, cy): the outline grows or shrinks in place. */
+    public DisplayCalibration scaled(double s, double cx, double cy) {
+        double[] out = h.clone();
+
+        for (int c = 0; c < 3; c++) {
+            out[c] = s * h[c] + (1 - s) * cx * h[6 + c];
+            out[3 + c] = s * h[3 + c] + (1 - s) * cy * h[6 + c];
+        }
+
+        return new DisplayCalibration(out);
+    }
+
     /** The same calibration with the display output moved by dx, dy. */
     public DisplayCalibration shifted(double dx, double dy) {
         double[] out = h.clone();

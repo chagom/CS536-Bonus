@@ -467,10 +467,8 @@ public final class JumperWireDetector {
     static String colorName(double hue) {
         if (hue < 0) return "colored";
 
-        if (hue < 8 || hue >= 170) return "red";
-
-        if (hue < 16)
-            return "orange";   // yellow under warm light reads 18-24
+        // The dino kit has no orange wire: under classroom light red reads up to 15.
+        if (hue < 16 || hue >= 170) return "red";   // yellow under warm light reads 18-24
 
         if (hue < 35) return "yellow";
 

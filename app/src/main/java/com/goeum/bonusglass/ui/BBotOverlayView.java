@@ -27,6 +27,7 @@ public final class BBotOverlayView extends View {
     private float[] target;            // hint box corners, normalized frame coordinates
     private float[] board;             // board outline corners, same space
     private float x = -1f, y = -1f;    // current robot center in view pixels
+    private final Confetti confetti = new Confetti();
 
     public BBotOverlayView(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -37,6 +38,9 @@ public final class BBotOverlayView extends View {
 
     /** Same levels as the glasses: 0 idle, 1 thinking, 2 speaking, 3 warning, 4 success. */
     public void say(int level, String message) {
+        if (level >= 4 && this.level != 4)
+            post(() -> confetti.burst(SystemClock.elapsedRealtime()));
+
         this.level = Math.max(0, Math.min(4, level));
         String m = message == null ? "" : message.trim();
         this.message = m.startsWith("? ") ? m.substring(2) : m;   // the glasses' question marker
@@ -84,11 +88,13 @@ public final class BBotOverlayView extends View {
         float pulse = level == 1 || level == 2 ? (float) Math.sin(elapsed / 170.0) : 0f;
         int accent = accent();
 
+        boolean party = confetti.draw(canvas, paint, w, h, SystemClock.elapsedRealtime());
+
         if (!message.isEmpty()) drawCard(canvas, w, h, radius, accent);
 
         drawRobot(canvas, x, y + pulse * 1.5f * dp, radius, accent, pulse);
 
-        if (moving || pulse != 0f) postInvalidateOnAnimation();
+        if (moving || pulse != 0f || party) postInvalidateOnAnimation();
     }
 
     /** Off the board: beside it at the hint box's height, else the corner farthest from it. */

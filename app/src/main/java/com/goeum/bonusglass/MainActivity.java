@@ -325,8 +325,8 @@ public class MainActivity extends AppCompatActivity {
 
     private static final String DEMO_PREFS = "assembly_demo";
     private static final String DEMO_ON = "demo_on";
-    private static final long DEMO_FIRST_HINT_MS = 15_000L;
-    private static final long DEMO_NEXT_HINT_MS = 10_000L;
+    private static final long DEMO_FIRST_HINT_MS = 8_000L;
+    private static final long DEMO_NEXT_HINT_MS = 6_000L;
     private static final long DEMO_STALL_MS = 30_000L;
 
     private long lastHintFitMs;
@@ -448,7 +448,10 @@ public class MainActivity extends AppCompatActivity {
     // Digital zoom that follows the board (real glasses only).
     private volatile AutoZoom autoZoom;
     private volatile String cameraControlUrl;
-    private boolean autoZoomOn = true;
+    private volatile boolean autoZoomOn = true;
+    private volatile int zoomLockAsk;   // 1 lock on the board in view, 2 unlock
+    private volatile boolean hoorayDone;   // said once per passed button check
+    private static final int LOCK = 1, UNLOCK = 2;
     private Button autoZoomButton;
 
     // Reconnect on our own when the stream drops, unless the user pressed Disconnect.
@@ -479,7 +482,12 @@ public class MainActivity extends AppCompatActivity {
     private final DisplayCalibration[] eyeCalibrations = new DisplayCalibration[2];
     private final DisplayCalibration[] sensorCalibrations = new DisplayCalibration[2];
     private final double[][] nudges = new double[2][2];
+    // Outline size per eye, about the display center where the quick check puts the board.
+    private final double[] outlineScales = {1, 1};
     private volatile double[] cameraWindowNow = {.5, .5, 1};
+    // After a window change: when it was asked for, and the glasses time of its first frame.
+    private volatile long windowAskedMs = -1, windowSinceUs = -1;
+    private static final long WINDOW_WAIT_MS = 2000;
     private volatile String overlayEye = "right";   // left, right or both; pref overlay_eye
     private final ArrayDeque<float[]> recentBoardCenters = new ArrayDeque<>();
 
@@ -600,7 +608,11 @@ public class MainActivity extends AppCompatActivity {
             autoZoomButton.setText(autoZoomOn ? "Zoom auto" : "Zoom off");
 
             if (autoZoomOn) startAutoZoom();
-            else new Thread(this::stopAutoZoom, "auto-zoom").start();
+            else new Thread(() -> {
+                stopAutoZoom();
+                startAutoZoom();   // back at the base, still there for Zoom lock
+                runOnUiThread(this::updateZoomLockLabel);
+            }, "auto-zoom").start();
         });
 
         if (visionAvailable && resistorDetector.loadBaseline(getFilesDir(), BOARD_COLUMNS)) {
@@ -610,12 +622,27 @@ public class MainActivity extends AppCompatActivity {
         boardOrientationButton = findViewById(R.id.boardOrientationButton);
         boardTurnedAround = getSharedPreferences(BOARD_PREFS, MODE_PRIVATE)
                 .getBoolean("turned_around", false);
-        updateBoardOrientationLabel();
+        updateZoomLockLabel();
+
+        // Tap: zoom on the board as it is now and stay there; tap again for the wide view.
         boardOrientationButton.setOnClickListener(view -> {
+            AutoZoom zoom = autoZoom;
+
+            if (zoom == null) {
+                assistantMessage.setText("B·BOT · Connect the glasses first.");
+                return;
+            }
+
+            zoomLockAsk = zoom.locked() ? UNLOCK : LOCK;
+            boardOrientationButton.setText(zoomLockAsk == LOCK ? "Finding…" : "Zoom lock");
+        });
+
+        // Long press: the old hole label toggle, for a board turned around.
+        boardOrientationButton.setOnLongClickListener(view -> {
             boardTurnedAround = !boardTurnedAround;
             getSharedPreferences(BOARD_PREFS, MODE_PRIVATE).edit()
                     .putBoolean("turned_around", boardTurnedAround).apply();
-            updateBoardOrientationLabel();
+            assistantMessage.setText("B·BOT · Hole labels " + (boardTurnedAround ? "B" : "A"));
 
             // Hole names change, so earlier answers no longer apply.
             resistorDetector.reset();
@@ -634,6 +661,7 @@ public class MainActivity extends AppCompatActivity {
 
             analyzer.forgetLastParts();
             forgetSightings();
+            return true;
         });
         findViewById(R.id.calibrationOkButton).setOnClickListener(view -> {
             // The video runs behind the head: use frames that arrive after the press.
@@ -1250,7 +1278,8 @@ public class MainActivity extends AppCompatActivity {
 
                     if (copyResult == PixelCopy.SUCCESS && connectionId == session
                             && generation == trackingGeneration
-                            && (zoom == null || !zoom.settling(SystemClock.elapsedRealtime()))) {
+                            && (zoom == null || !zoom.settling(SystemClock.elapsedRealtime()))
+                            && !oldWindowFrame()) {
                         lastFrameAtMs = SystemClock.elapsedRealtime();
                         BoardTrackingResult result = boardTracker.analyze(sample);
                         followBoard(zoom, result, sample);
@@ -1625,8 +1654,8 @@ public class MainActivity extends AppCompatActivity {
         text.append("\nConnections\n");
         boolean gameCircuit = "arduino-dino-game".equals(activeCircuit.id);
         Set<String> proven = gameCircuit
-                ? GameWiringProof.provenNets(
-                arduinoDisplayProven, buttonCheck.done())
+                ? GameWiringProof.provenNets(arduinoDisplayProven, buttonCheck.jumpWorks(),
+                buttonCheck.crouchWorks())
                 : Collections.emptySet();
         Set<String> seenByAi = aiSeenNets, wrongByAi = aiWrongNets;
         Set<String> byScreen = new HashSet<>(gameCircuit
@@ -1860,6 +1889,12 @@ public class MainActivity extends AppCompatActivity {
         return sameLine && columns <= 1 ? count + 1 : 1;
     }
 
+    /** The red +5V or black GND lead not on a rail, by the camera or the assistant. */
+    private boolean supplyMissing() {
+        return positiveMemory.current() == null && !aiChecked.contains("plus5v")
+                || groundMemory.current() == null && !aiChecked.contains("gnd");
+    }
+
     /** Parts a problem concerns, for the help ladder (supply and Arduino left out). */
     private String targetOf(Collection<TerminalRef> terminals, String problem) {
         TreeSet<String> ids = new TreeSet<>();
@@ -1890,6 +1925,11 @@ public class MainActivity extends AppCompatActivity {
             for (TerminalRef t : wrong.terminals) {
                 addComponentPoints(t.componentId, lattice, points);
             }
+        } else if (circuitHasOled && arduinoReporting && !arduinoDisplayAnswers
+                && supplyMissing()) {
+            // Nothing on the board works without power: ask for it before the display wires.
+            problem = "no power to the board";
+            target = "power";
         } else if (circuitHasOled && arduinoReporting &&
                 screenState() == OledScreenDetector.State.DARK) {
             problem = "display stays dark";
@@ -1904,14 +1944,13 @@ public class MainActivity extends AppCompatActivity {
             }
         } else if (arduinoReporting && buttonCheck.problem() != null) {
             problem = buttonCheck.problem();
-            target = "buttons";
 
-            for (ComponentDefinition c : activeCircuit.components) {
-                if ("PUSH_BUTTON".equals(c.type)) {   // one id covers every button seen
-                    addComponentPoints(c.id, lattice, points);
-                    break;
-                }
-            }
+            // One target per button, so a new button problem climbs from the first hint again.
+            target = problem.contains("crouch") ? "crouch button" : "jump button";
+
+            // Only the button in question: a box over both also covers the display between them.
+            addComponentPoints(problem.contains("crouch") ? "crouch_button" : "jump_button",
+                    lattice, points);
         } else if (e != null && !e.missing.isEmpty()
                 // Wires that leave the board for the Arduino always read as missing here.
                 && !"arduino-dino-game".equals(activeCircuit.id)
@@ -2065,6 +2104,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** Where a part of the circuit was seen, as lattice points; nothing for parts off the board. */
+    private static int buttonColumn(FootprintSelector.Button b) {
+        return Integer.parseInt(b.sideA[0].replaceAll("\\D", ""));
+    }
+
     private void addComponentPoints(String componentId, BreadboardLattice lattice,
                                     List<double[]> points) {
         if (lattice == null) return;
@@ -2100,11 +2143,21 @@ public class MainActivity extends AppCompatActivity {
 
                 break;
             }
-            case "PUSH_BUTTON":
-                for (FootprintSelector.Button b : buttonMemory.all()) {
+            case "PUSH_BUTTON": {
+                List<FootprintSelector.Button> seen = new ArrayList<>(buttonMemory.all());
+
+                // Dino kit: jump is the button at the lower columns, crouch the higher ones.
+                if (seen.size() >= 2 && componentId.matches("jump_button|crouch_button")) {
+                    seen.sort((a, b) -> Integer.compare(buttonColumn(a), buttonColumn(b)));
+                    seen = Collections.singletonList(componentId.startsWith("jump")
+                            ? seen.get(0) : seen.get(seen.size() - 1));
+                }
+
+                for (FootprintSelector.Button b : seen) {
                     Collections.addAll(holes, b.sideA);
                     Collections.addAll(holes, b.sideB);
                 }
+            }
 
                 break;
             case "OLED_DISPLAY": {
@@ -2212,13 +2265,7 @@ public class MainActivity extends AppCompatActivity {
 
         screenNow = null;
         litSamples = 0;
-
-        if (buttonCheckThread != null) buttonCheckThread.interrupt();
-
-        buttonCheckThread = null;
-        buttonCheck.reset();
-        arduinoReporting = false;
-        arduinoDisplayProven = false;
+        // The Arduino's proof is electrical: forgetting what the camera saw leaves it standing.
     }
 
     /** The same wire can read one hole off from frame to frame. */
@@ -2450,6 +2497,7 @@ public class MainActivity extends AppCompatActivity {
 
         for (int eye = 0; eye < 2; eye++) {
             sensorCalibrations[eye] = DisplayCalibration.parse(prefs.getString(EYES[eye], null));
+            outlineScales[eye] = prefs.getFloat(EYES[eye] + "_scale", 1);
             nudges[eye][0] = prefs.getFloat(EYES[eye] + "_dx", 0);
             nudges[eye][1] = prefs.getFloat(EYES[eye] + "_dy", 0);
         }
@@ -2465,7 +2513,8 @@ public class MainActivity extends AppCompatActivity {
         for (int eye = 0; eye < 2; eye++) {
             DisplayCalibration sensor = sensorCalibrations[eye];
             eyeCalibrations[eye] = sensor == null ? null
-                    : sensor.shifted(nudges[eye][0], nudges[eye][1]).forWindow(window);
+                    : sensor.shifted(nudges[eye][0], nudges[eye][1])
+                    .scaled(outlineScales[eye], .5, .5).forWindow(window);
         }
     }
 
@@ -2486,6 +2535,12 @@ public class MainActivity extends AppCompatActivity {
 
     /** full: the 2 x 5 point alignment; otherwise a one-tap nudge once an alignment exists. */
     private void startCalibration(boolean full) {
+        // The outline size can be changed in the prefs on site; Align picks it up.
+        SharedPreferences saved = getSharedPreferences(CALIBRATION_PREFS, MODE_PRIVATE);
+
+        for (int eye = 0; eye < 2; eye++)
+            outlineScales[eye] = saved.getFloat(EYES[eye] + "_scale", 1);
+
         if (glassesDisplay == null || latestTrackingResult == null) {
             assistantMessage.setText("B·BOT · Connect the glasses video first, then I can help.");
             return;
@@ -2719,10 +2774,10 @@ public class MainActivity extends AppCompatActivity {
                 double newDown = travel <= 0 ? 0 : clamp(((minX + maxX) / 2 - .5) / travel);
                 double newRight = travel <= 0 ? 0 : clamp(-((minY + maxY) / 2 - .5) / travel);
 
-                httpGet(String.format(Locale.US, "%s/camera?zoom=%.3f&down=%.3f&right=%.3f",
-                        base, newZoom, newDown, newRight));
-
+                holdFramesForNewWindow();
                 useCameraWindow(cameraWindow(newZoom, newDown, newRight));
+                setGlassesWindow(base, String.format(Locale.US, "zoom=%.3f&down=%.3f&right=%.3f",
+                        newZoom, newDown, newRight));
                 String message = String.format(Locale.US, "Camera fitted to the glasses screen "
                         + "(zoom %.1f). Look at the board inside the glasses screen.", newZoom);
                 Log.i("FitCamera", message + String.format(Locale.US, " down=%.2f right=%.2f",
@@ -2776,7 +2831,10 @@ public class MainActivity extends AppCompatActivity {
                 // A session that ended zoomed in left the wearer's view here.
                 String saved = prefs.getString("zoom_base", null);
 
-                if (saved != null) httpGet(base + "/camera?" + saved.trim().replace(' ', '&'));
+                if (saved != null) {
+                    httpGet(base + "/camera?" + saved.trim().replace(' ', '&'));
+                    prefs.edit().remove("zoom_base").apply();   // once, or it undoes Fit
+                }
 
                 String reply = httpGet(base + "/camera");
 
@@ -2788,11 +2846,11 @@ public class MainActivity extends AppCompatActivity {
                 useCameraWindow(window);
                 cameraControlUrl = base;
 
-                if (!autoZoomOn) return;
-
+                // Made with auto zoom off too: Zoom lock uses it, and it follows only when on.
                 prefs.edit().putString("zoom_base", reply.trim()).apply();
                 autoZoom = new AutoZoom(window);
-                Log.i("AutoZoom", "following the board from " + reply.trim());
+                runOnUiThread(this::updateZoomLockLabel);
+                Log.i("AutoZoom", "camera window from " + reply.trim());
             } catch (Exception error) {
                 Log.i("AutoZoom", "no camera control: " + error.getMessage());
             }
@@ -2820,7 +2878,9 @@ public class MainActivity extends AppCompatActivity {
 
     /** Runs on the tracking thread with every analyzed frame. */
     private void followBoard(AutoZoom zoom, BoardTrackingResult result, Bitmap frame) {
-        if (zoom == null || calibrationEye >= 0) return;
+        int ask = zoomLockAsk;
+
+        if (zoom == null || calibrationEye >= 0 || (!autoZoomOn && ask == 0)) return;
 
         // A pose held while hands cover the board still counts as seen.
         float[] board = result.hasDisplayPose() ? result.outlineOrBoard() : null;
@@ -2829,10 +2889,28 @@ public class MainActivity extends AppCompatActivity {
         // Too far for a hole grid: close in on the dense dots, a step at a time.
         if (!grid) board = BoardBody.find(frame);
 
-        double[] next = zoom.update(board, grid, SystemClock.elapsedRealtime());
+        long nowMs = SystemClock.elapsedRealtime();
+        zoom.setHandsOn(lastHandsActiveMs >= 0 && nowMs - lastHandsActiveMs < HANDS_RECENT_MS);
+        double[] next;
+
+        if (ask == UNLOCK) {
+            next = zoom.unlock(nowMs);
+        } else if (ask == LOCK) {
+            if (board == null) return;   // keep asking until the board is in view
+
+            next = zoom.lock(board, nowMs);
+        } else {
+            next = zoom.update(board, grid, nowMs);
+        }
+
+        if (ask != 0) {
+            zoomLockAsk = 0;
+            runOnUiThread(this::updateZoomLockLabel);
+        }
 
         if (next == null) return;
 
+        holdFramesForNewWindow();
         useCameraWindow(next);
 
         // Frame positions from the old window no longer apply.
@@ -2840,17 +2918,70 @@ public class MainActivity extends AppCompatActivity {
         latestLattice = null;
         activityMeter.reset();
 
+        // Hole names shift with the new grid fit: old wire sightings would pile up as ghosts.
+        jumperMemory.reset();
+
         String query = cameraQuery(next);
         Log.i("AutoZoom", String.format(Locale.US, "%s (board %s)", query,
                 board == null ? "lost" : grid ? "seen" : "body"));
         String url = cameraControlUrl;
         new Thread(() -> {
             try {
-                httpGet(url + "/camera?" + query);
+                setGlassesWindow(url, query);
             } catch (Exception error) {
                 Log.w("AutoZoom", "could not set the camera window", error);
             }
         }, "auto-zoom").start();
+    }
+
+    /** Call before {@link #useCameraWindow}: frames from now on are held back. */
+    private void holdFramesForNewWindow() {
+        windowSinceUs = -1;
+        windowAskedMs = SystemClock.elapsedRealtime();
+
+        // The old outline would sit in the wrong place until new frames arrive: hide it.
+        GlassesDisplayClient display = glassesDisplay;
+
+        if (display != null && boardOverlayShown) {
+            display.clearBoard();
+            boardOverlayShown = false;
+        }
+    }
+
+    /** Asks the glasses for a camera window and notes the glasses time of its first frame. */
+    private void setGlassesWindow(String base, String query) throws IOException {
+        Double since = parseCameraSettings(httpGet(base + "/camera?" + query)).get("since_us");
+
+        // An older glasses app does not say: fall back to the fixed settle time.
+        if (since == null) windowAskedMs = -1;
+        else windowSinceUs = since.longValue();
+    }
+
+    /** True while the screen still shows a frame from before the last window change. */
+    private boolean oldWindowFrame() {
+        long asked = windowAskedMs;
+
+        if (asked < 0) return false;
+
+        H264Decoder decoder = h264Decoder;
+        long since = windowSinceUs;
+
+        // A later frame was released, so the first new one is on screen.
+        long waited = SystemClock.elapsedRealtime() - asked;
+        boolean timedOut = waited >= WINDOW_WAIT_MS;
+        boolean old = !timedOut && (since < 0 || decoder == null || decoder.renderedPtsUs <= since);
+
+        if (!old) {
+            windowAskedMs = -1;
+            AutoZoom zoom = autoZoom;
+
+            if (zoom != null && !timedOut) zoom.shown(SystemClock.elapsedRealtime());
+
+            Log.i("AutoZoom", (timedOut ? "new window not seen, gave up after " : "new window on "
+                    + "screen after ") + waited + " ms");
+        }
+
+        return old;
     }
 
     /** The glasses' zoom/down/right for a window, the inverse of {@link #cameraWindow}. */
@@ -2966,7 +3097,8 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void showOnGlasses(int level, String message) {
-                sendAgentGuidance(level, message);
+                // Greetings and answers below level 4 stay yellow: purple means the fix.
+                sendAgentGuidance(HINT_FACE[Math.max(0, Math.min(hintLevel, 4))], message);
             }
 
             @Override
@@ -3113,7 +3245,9 @@ public class MainActivity extends AppCompatActivity {
 
         if (level < reportedHintLevel) {
             // The problem behind the hint changed or went away: the hint no longer fits.
-            if (reportedHintLevel >= 1) sayChangeSeen();
+            // Not after the hooray: the fix is what ended the hint, nothing to look at.
+            if (reportedHintLevel >= 1 && !(buttonCheck.done() && arduinoDisplayProven))
+                sayChangeSeen();
 
             reportedHintLevel = level;
         } else if (level > reportedHintLevel) {
@@ -3182,8 +3316,9 @@ public class MainActivity extends AppCompatActivity {
 
         // Asked for only once the hands have left the board: mid-wiring it would be a nuisance.
         boolean handsAway = lastHandsActiveMs < 0 || now - lastHandsActiveMs >= HANDS_RECENT_MS;
+        // The Arduino hearing the display is proof enough: no wait for the camera to see it lit.
         buttonCheckReady = handsAway && buttonMemory.all().size() >= 2
-                && reportedOled == OledScreenDetector.State.LIT;
+                && (reportedOled == OledScreenDetector.State.LIT || arduinoDisplayProven);
 
         if (agentNow != null && buttonCheckThread == null
                 && "arduino-dino-game".equals(activeCircuit.id)) {
@@ -3219,7 +3354,7 @@ public class MainActivity extends AppCompatActivity {
     /** Follows the Arduino during the game circuit: power, the display, and button presses. */
     private void runButtonCheck(AssemblyAgent source) {
         long lastPress = -1;
-        boolean started = false;
+        boolean started = false, primed = false;
 
         try {
             // Reading goes on after the check: the Arduino keeps settling whether the screen works.
@@ -3235,6 +3370,17 @@ public class MainActivity extends AppCompatActivity {
                     JSONArray presses = feed.optJSONArray("presses");
                     int count = presses == null ? 0 : presses.length();
 
+                    // A restarted server counts presses from zero again.
+                    if (count > 0 && presses.getJSONObject(count - 1).getLong("id") < lastPress)
+                        lastPress = -1;
+
+                    // Presses the server kept from an earlier run say nothing about this one.
+                    if (!primed) {
+                        primed = true;
+
+                        if (count > 0) lastPress = presses.getJSONObject(count - 1).getLong("id");
+                    }
+
                     if (arduinoReporting && buttonCheckReady && !started) {
                         started = true;
 
@@ -3242,19 +3388,27 @@ public class MainActivity extends AppCompatActivity {
                         if (count > 0) lastPress = presses.getJSONObject(count - 1).getLong("id");
 
                         sayButtonCheck(buttonCheck.start());
-                    } else if (started && !buttonCheck.done()) {
+                    } else if (!buttonCheck.done()) {
                         for (int i = 0; i < count; i++) {
                             JSONObject press = presses.getJSONObject(i);
 
                             if (press.getLong("id") <= lastPress) continue;
 
                             lastPress = press.getLong("id");
-                            Log.i("Scaffolding",
-                                    "button check: press on " + press.getString("pin"));
-                            slog("button_press", "pin", press.getString("pin"));
-                            sayButtonCheck(buttonCheck.onPress(press.getString("pin")));
+                            String pin = press.getString("pin");
+                            Log.i("Scaffolding", "button check: press on " + pin);
+                            slog("button_press", "pin", pin);
+
+                            // Already playing before being asked: the presses prove it too.
+                            sayButtonCheck(started ? buttonCheck.onPress(pin)
+                                    : buttonCheck.onPlayPress(pin));
                         }
                     }
+
+                    // Buttons passed while the screen was silent: cheer once it answers.
+                    if (!buttonCheck.done()) hoorayDone = false;
+                    else if (arduinoDisplayProven && !hoorayDone)
+                        sayButtonCheck(ButtonCheck.DONE_LINE);
                 } catch (IOException | JSONException error) {
                     arduinoReporting = false;   // no news is not a wiring problem
                 }
@@ -3268,12 +3422,24 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void sayButtonCheck(String line) {
-        if (line == null) return;
+    private void sayButtonCheck(String checkLine) {
+        if (checkLine == null) return;
+
+        // The Arduino felt both buttons and the screen answers: the whole game works.
+        boolean hooray = checkLine.equals(ButtonCheck.DONE_LINE) && arduinoDisplayProven;
+
+        if (hooray) hoorayDone = true;
+
+        String line = hooray
+                ? "Hooray! Both buttons and the screen work. Your Dino game is ready to play!"
+                : checkLine;
 
         Log.i("Scaffolding", "button check: " + line);
         slog("button_check", "text", line);
-        sendAgentGuidance(1, line);
+        // Success face and confetti; the glasses card fits only a short line.
+        if (hooray) celebrate("Hooray! It works!");
+        else sendAgentGuidance(1, line);
+
         runOnUiThread(() -> {
             assistantMessage.setText("B·BOT · " + line);
             narrator.speak("button-check-" + System.nanoTime(), line, true);
@@ -3331,7 +3497,8 @@ public class MainActivity extends AppCompatActivity {
         slog("hint_line", "level", level, "problem", hintProblem, "text", line, "box", hasBox);
 
         String questionNote = QuestionCue.glassesNote(line);
-        sendAgentGuidance(level, questionNote != null ? questionNote : recheck != null
+        sendAgentGuidance(HINT_FACE[Math.min(level, 4)],
+                questionNote != null ? questionNote : recheck != null
                 ? HintLadder.POWER_RECHECK_NOTE
                 : HintLadder.glassesNote(level, hasBox));
         runOnUiThread(() -> {
@@ -3387,6 +3554,10 @@ public class MainActivity extends AppCompatActivity {
         }
 
         wires = DetectedPartsList.withoutRailTwins(wires);
+
+        // The dino kit has nine wires; more is misreads, so show the newest nine at most.
+        if (wires.size() > 9) wires = new ArrayList<>(wires.subList(wires.size() - 9, wires.size()));
+
         List<String> phoneParts = new ArrayList<>(parts);
         List<String> byAi = aiAlsoSeen;
 
@@ -3412,8 +3583,9 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void updateBoardOrientationLabel() {
-        boardOrientationButton.setText(boardTurnedAround ? "Labels B" : "Labels A");
+    private void updateZoomLockLabel() {
+        AutoZoom zoom = autoZoom;
+        boardOrientationButton.setText(zoom != null && zoom.locked() ? "Unlock" : "Zoom lock");
     }
 
     private static float[] landmarks(BreadboardLattice lattice) {
@@ -3445,21 +3617,27 @@ public class MainActivity extends AppCompatActivity {
                 ledMemory.current() != null, buttonMemory.current() != null,
                 PowerLeadDetector.summary(positiveLead(), groundLead()),
                 extraPartsReport());
-        byte[] jpeg = tracked
+        // Display and button wires run off the board: the model needs the whole frame then.
+        String problem = hintProblem;
+        boolean offBoard = problem != null && (problem.startsWith("display")
+                || problem.contains("button"));
+        byte[] jpeg = tracked && !offBoard
                 ? BoardActivityMeter.rectifiedJpeg(sample, result.outlineOrBoard(),
                 AGENT_IMAGE_WIDTH, AGENT_IMAGE_HEIGHT)
-                : BoardActivityMeter.frameJpeg(sample, 1024);
+                : BoardActivityMeter.frameJpeg(sample, 1280);
 
         return new BoardSnapshot(trigger, tracked, result.confidence, emptyBoardCaptured,
-                partsReport, jpeg, tracked);
+                partsReport, jpeg, tracked && !offBoard);
     }
 
     /** The camera misjudges a lit screen now and then; the Arduino's own reply settles it. */
     private OledScreenDetector.State screenState() {
         OledScreenDetector.State seen = latestOled;
-        return seen == OledScreenDetector.State.DARK &&
-                arduinoReporting && arduinoDisplayAnswers
-                ? OledScreenDetector.State.LIT : seen;
+        if (!arduinoReporting || seen == OledScreenDetector.State.NOT_SEEN) return seen;
+
+        // The Arduino knows: a lit-looking screen that does not answer is a frozen old picture.
+        return arduinoDisplayAnswers ? OledScreenDetector.State.LIT
+                : OledScreenDetector.State.DARK;
     }
 
     /** Parts only some circuits have, worded for the model; empty when there are none. */
@@ -3472,7 +3650,7 @@ public class MainActivity extends AppCompatActivity {
                     lines.add("OLED screen: lit");
                     break;
                 case DARK:
-                    lines.add("OLED screen: module seen, screen dark (not lit; if the Arduino is "
+                    lines.add("OLED screen: module seen, screen dark or a frozen old picture (if the Arduino is "
                             + "powered, the SDA/SCL or power wiring is likely wrong)");
                     break;
                 default:
@@ -3879,7 +4057,19 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    // Face per hint level: the fixed hints 1-3 yellow; the AI's level-4 fix purple.
+    private static final int[] HINT_FACE = {1, 1, 1, 1, 2};
+
+    /** The glasses' level 4 (success face, confetti) is Hooray only, see {@link #celebrate}. */
     private void sendAgentGuidance(int level, String message) {
+        showGuidance(level >= 4 ? 2 : level, message);
+    }
+
+    private void celebrate(String message) {
+        showGuidance(4, message);
+    }
+
+    private void showGuidance(int level, String message) {
         glassesLine = message;
 
         if (bbot != null)
@@ -3975,7 +4165,8 @@ public class MainActivity extends AppCompatActivity {
             root.put("gridFitted", latestLattice != null);
 
             AutoZoom zoom = autoZoom;
-            root.put("autoZoom", zoom != null);
+            root.put("autoZoom", zoom != null && autoZoomOn);
+            root.put("zoomLocked", zoom != null && zoom.locked());
             root.put("zoom", zoom == null ? 0 : 1 / zoom.window()[2]);
             root.put("boardFill", boardFill(tracking));
             root.put("fps", latestStreamFps);
